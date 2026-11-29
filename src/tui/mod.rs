@@ -4,6 +4,7 @@ pub mod guard;
 pub mod history;
 pub mod launcher;
 pub mod osd;
+pub mod pixel_osd;
 pub mod playlist;
 pub mod settings;
 

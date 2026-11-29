@@ -92,7 +92,7 @@ impl KittyRenderer {
 }
 
 /// 高性能原地 Base64 编码器（复用预分配缓冲，零堆内存重分配）
-fn fast_base64_encode_into(input: &[u8], out: &mut Vec<u8>) {
+pub(crate) fn fast_base64_encode_into(input: &[u8], out: &mut Vec<u8>) {
     const CHARSET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let needed = (input.len() + 2) / 3 * 4;
     out.resize(needed, 0);

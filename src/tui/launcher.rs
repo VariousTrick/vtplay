@@ -379,10 +379,10 @@ impl Launcher {
                         self.screen = LauncherScreen::MainMenu { selected: 3 };
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 5 } else { *selected - 1 };
+                        *selected = if *selected == 0 { 7 } else { *selected - 1 };
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 6;
+                        *selected = (*selected + 1) % 8;
                     }
                     KeyCode::Left => {
                         if *selected == 3 {
@@ -394,6 +394,15 @@ impl Launcher {
                             self.settings.speed_step =
                                 ((self.settings.speed_step - 0.05) * 100.0).round() / 100.0;
                             self.settings.speed_step = self.settings.speed_step.clamp(0.05, 1.0);
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 5 {
+                            self.settings.osd_font_size =
+                                (self.settings.osd_font_size - 2.0).clamp(14.0, 64.0);
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 6 {
+                            self.settings.osd_bar = !self.settings.osd_bar;
                             let _ = self.settings.save();
                             *saved_notice = true;
                         } else if *selected == 2 {
@@ -426,7 +435,14 @@ impl Launcher {
                                     ((self.settings.speed_step + 0.05) * 100.0).round() / 100.0;
                                 self.settings.speed_step = self.settings.speed_step.clamp(0.05, 1.0);
                             }
-                            5 => {}
+                            5 => {
+                                self.settings.osd_font_size =
+                                    (self.settings.osd_font_size + 2.0).clamp(14.0, 64.0);
+                            }
+                            6 => {
+                                self.settings.osd_bar = !self.settings.osd_bar;
+                            }
+                            7 => {}
                             _ => {}
                         }
                         let _ = self.settings.save();
@@ -1011,6 +1027,14 @@ impl Launcher {
             (
                 "默认倍速步进 (←/→ 调节)",
                 format!("{:.2}x", self.settings.speed_step),
+            ),
+            (
+                "OSD 像素字号 (Kitty, ←/→ 调节)",
+                format!("{:.0} px", self.settings.osd_font_size),
+            ),
+            (
+                "快进时显示底部进度条 (osd_bar)",
+                if self.settings.osd_bar { "开启" } else { "关闭" }.to_string(),
             ),
             ("立即生成 / 写入默认 config.toml", "按 Enter 写入".to_string()),
         ];

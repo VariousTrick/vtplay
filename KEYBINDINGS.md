@@ -50,6 +50,8 @@ auto_scan_dir = true
 default_render_mode = "auto"   # auto / kitty / sixel / half-block / braille / ascii
 default_volume = 1.00
 speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
+osd_font_size = 28.0           # Kitty 模式下右上角像素 Toast 字号 (14.0 ~ 64.0)
+osd_bar = true                 # 快进时是否同步显示底部进度条 (false 对齐 mpv osd-bar=no)
 
 [keys]
 # 支持参数化指令，未列出的键位保持内置默认；若同一键在 [keys] 中重复定义，启动器设置页会提示冲突警告：

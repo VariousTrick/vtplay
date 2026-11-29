@@ -5,8 +5,8 @@ use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, TermpvError};
 use crate::render::{buffer::RgbFrame, Layout, RenderEngine};
 use crate::tui::{
-    drain_actions, AppSettings, FavoritesManager, HistoryManager, LoopMode, OsdState, PlayerAction,
-    PlaylistEntry, PlaylistState, PlaylistTab, TerminalGuard,
+    drain_actions, pixel_osd::PixelFontRenderer, AppSettings, FavoritesManager, HistoryManager,
+    LoopMode, OsdState, PlayerAction, PlaylistEntry, PlaylistState, PlaylistTab, TerminalGuard,
 };
 use crossterm::terminal;
 use std::io::{stdout, BufWriter, Write};
@@ -20,6 +20,7 @@ pub struct App {
     clock: MasterClock,
     render_engine: RenderEngine,
     osd_state: OsdState,
+    pixel_font: PixelFontRenderer,
     playlist: PlaylistState,
     settings: AppSettings,
     pending_switch: Option<PlaylistEntry>,
@@ -59,11 +60,13 @@ impl App {
         if (effective_config.volume - 1.0).abs() < 1e-4 {
             effective_config.volume = settings.default_volume;
         }
-        let osd = OsdState::new(
+        let mut osd = OsdState::new(
             effective_config.render_mode,
             effective_config.volume,
             effective_config.mute,
         );
+        osd.osd_font_size = settings.osd_font_size;
+        osd.osd_bar = settings.osd_bar;
         let playing_idx = if queue.is_empty() {
             None
         } else {
@@ -78,6 +81,7 @@ impl App {
             config: effective_config,
             clock: MasterClock::new(),
             osd_state: osd,
+            pixel_font: PixelFontRenderer::new(),
             playlist: PlaylistState::new(queue, playing_idx),
             settings,
             pending_switch: None,
@@ -275,8 +279,12 @@ impl App {
                     || sidebar_w != last_sidebar_w
                     || cur_video_h != last_layout.term_h
                 {
-                    if sidebar_w != last_sidebar_w {
+                    if sidebar_w != last_sidebar_w
+                        || cur_term_w != last_term_w
+                        || cur_video_h != last_layout.term_h
+                    {
                         write!(out_writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        self.osd_state.invalidate_kitty_layers();
                     }
                     last_term_w = cur_term_w;
                     last_sidebar_w = sidebar_w;
@@ -356,8 +364,12 @@ impl App {
                 || sidebar_w != last_sidebar_w
                 || cur_video_h != last_layout.term_h
             {
-                if sidebar_w != last_sidebar_w {
+                if sidebar_w != last_sidebar_w
+                    || cur_term_w != last_term_w
+                    || cur_video_h != last_layout.term_h
+                {
                     write!(out_writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                    self.osd_state.invalidate_kitty_layers();
                 }
                 last_term_w = cur_term_w;
                 last_sidebar_w = sidebar_w;
@@ -733,6 +745,7 @@ impl App {
                     } else if self.osd_state.show_help {
                         self.osd_state.show_help = false;
                         self.needs_paused_redraw = true;
+                        self.osd_state.invalidate_kitty_layers();
                         write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
                         writer.flush()?;
                     } else if self.osd_state.show_stats {
@@ -845,6 +858,7 @@ impl App {
                     self.osd_state.trigger_mode(new_mode);
 
                     // 彻底清除终端中可能残留的 Kitty GPU 贴图纹理与全屏内容，防止图层遮挡
+                    self.osd_state.invalidate_kitty_layers();
                     write!(
                         writer,
                         "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J\x1b[1;1H\x1b[3J"
@@ -880,6 +894,7 @@ impl App {
                     self.osd_state.show_help = !self.osd_state.show_help;
                     if !self.osd_state.show_help {
                         self.needs_paused_redraw = true;
+                        self.osd_state.invalidate_kitty_layers();
                         write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
                         writer.flush()?;
                     }
@@ -1012,9 +1027,23 @@ impl App {
         self.osd_state.fps = self.clock.fps();
         self.osd_state.dropped_frames = self.clock.dropped_frames();
         self.osd_state.mode = self.render_engine.current_mode();
+        if let Ok(ws) = terminal::window_size() {
+            if ws.columns > 0 && ws.rows > 0 && ws.width > 0 && ws.height > 0 {
+                self.osd_state.cell_px = (
+                    (ws.width / ws.columns).clamp(6, 48),
+                    (ws.height / ws.rows).clamp(12, 96),
+                );
+            }
+        }
 
-        if let Some(content) = self.osd_state.render(term_w, term_h) {
+        if let Some(content) =
+            self.osd_state
+                .render_with_pixel(term_w, term_h, Some(&mut self.pixel_font))
+        {
             write!(writer, "{content}")?;
+            if self.osd_state.just_cleared_toast && self.osd_state.paused {
+                self.needs_paused_redraw = true;
+            }
         }
 
         Ok(())
