@@ -2,6 +2,7 @@
 use crate::error::Result;
 use crossterm::{
     cursor::{Hide, Show},
+    event::{DisableBracketedPaste, EnableBracketedPaste},
     execute,
     terminal::{
         disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -29,7 +30,7 @@ impl TerminalGuard {
 
         let mut out = stdout();
         // \x1b[?7l 禁用终端自动折行（防止边缘字符引发额外换行和滚屏）
-        execute!(out, EnterAlternateScreen, Hide)?;
+        execute!(out, EnterAlternateScreen, Hide, EnableBracketedPaste)?;
         out.write_all(b"\x1b[?7l")?;
         out.flush()?;
 
@@ -52,7 +53,7 @@ impl TerminalGuard {
         let _ = out.write_all(b"\x1b_Ga=d,d=a,q=2\x1b\\");
         // \x1b[?7h 恢复终端自动换行
         let _ = out.write_all(b"\x1b[?7h");
-        let _ = execute!(out, Show, LeaveAlternateScreen);
+        let _ = execute!(out, DisableBracketedPaste, Show, LeaveAlternateScreen);
         let _ = out.flush();
         let _ = disable_raw_mode();
     }

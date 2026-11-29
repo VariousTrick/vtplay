@@ -516,26 +516,34 @@ impl KeyMap {
     }
 }
 
-/// 非阻塞轮询并排空当前所有待处理按键事件，防止按键积压卡死
-pub fn drain_actions(initial_timeout: Duration, keymap: &KeyMap) -> Result<Vec<PlayerAction>> {
+/// 非阻塞轮询并排空当前所有待处理按键与文件拖入事件，防止事件积压卡死
+pub fn drain_actions(
+    initial_timeout: Duration,
+    keymap: &KeyMap,
+) -> Result<(Vec<PlayerAction>, Vec<std::path::PathBuf>)> {
     let mut actions = Vec::new();
+    let mut dropped = Vec::new();
 
     if !event::poll(initial_timeout)? {
-        return Ok(actions);
+        return Ok((actions, dropped));
     }
 
     while event::poll(Duration::ZERO)? {
-        let Event::Key(key_event) = event::read()? else {
-            continue;
-        };
-
-        let action = keymap.resolve(key_event);
-        if action != PlayerAction::None {
-            actions.push(action);
+        match event::read()? {
+            Event::Key(key_event) => {
+                let action = keymap.resolve(key_event);
+                if action != PlayerAction::None {
+                    actions.push(action);
+                }
+            }
+            Event::Paste(text) => {
+                dropped.extend(crate::tui::settings::parse_dropped_media_paths(&text));
+            }
+            _ => {}
         }
     }
 
-    Ok(actions)
+    Ok((actions, dropped))
 }
 
 #[cfg(test)]

@@ -4,7 +4,9 @@ use crate::error::Result;
 use crate::tui::guard::TerminalGuard;
 use crate::tui::history::{HistoryItem, HistoryManager};
 use crate::tui::playlist::PlaylistEntry;
-use crate::tui::settings::{is_video_file, scan_dir_videos, AppSettings};
+use crate::tui::settings::{
+    is_video_file, parse_dropped_media_paths, scan_dir_videos, AppSettings,
+};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::terminal;
 use std::fs;
@@ -118,16 +120,43 @@ impl Launcher {
             self.render(&mut out, term_w, term_h)?;
             out.flush()?;
 
-            if let Event::Key(key) = event::read()? {
-                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                    return Ok(None);
-                }
+            match event::read()? {
+                Event::Key(key) => {
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && key.code == KeyCode::Char('c')
+                    {
+                        return Ok(None);
+                    }
 
-                match self.handle_key(key)? {
-                    KeyOutcome::Continue => {}
-                    KeyOutcome::Launch(target) => return Ok(Some(target)),
-                    KeyOutcome::Quit => return Ok(None),
+                    match self.handle_key(key)? {
+                        KeyOutcome::Continue => {}
+                        KeyOutcome::Launch(target) => return Ok(Some(target)),
+                        KeyOutcome::Quit => return Ok(None),
+                    }
                 }
+                Event::Paste(text) => {
+                    let dropped = parse_dropped_media_paths(&text);
+                    if !dropped.is_empty() {
+                        let queue: Vec<PlaylistEntry> = dropped
+                            .into_iter()
+                            .map(|p| {
+                                PlaylistEntry::from_path_or_url(
+                                    p.to_string_lossy().to_string(),
+                                    None,
+                                )
+                            })
+                            .collect();
+                        return Ok(Some(LaunchTarget { queue, start_idx: 0 }));
+                    }
+                    if let LauncherScreen::NetworkInput { input, err_msg } = &mut self.screen {
+                        let clean = text.trim();
+                        if !clean.is_empty() {
+                            input.push_str(clean);
+                            *err_msg = None;
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }

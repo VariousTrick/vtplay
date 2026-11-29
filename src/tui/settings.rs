@@ -24,6 +24,95 @@ pub fn is_video_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// 判断路径是否为支持的媒体文件（视频或音频）
+pub fn is_media_file(path: &Path) -> bool {
+    if is_video_file(path) {
+        return true;
+    }
+    const AUDIO_EXTS: &[&str] = &["mp3", "flac", "wav", "aac", "m4a", "ogg", "opus"];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+/// 解析终端拖入 / Bracketed Paste 传入的一个或多个媒体路径（兼容引号、转义空格、file:// URI 与目录）
+pub fn parse_dropped_media_paths(raw: &str) -> Vec<PathBuf> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote.is_none() {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '\r' | '\n' | '\t' | ' ' => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+
+    let mut media_paths = Vec::new();
+    for tok in tokens {
+        let decoded = if let Some(uri_path) = tok.strip_prefix("file://") {
+            percent_decode_utf8(uri_path)
+        } else {
+            tok
+        };
+        let p = PathBuf::from(decoded);
+        if p.is_dir() {
+            media_paths.extend(scan_dir_videos(&p));
+        } else if p.is_file() && is_media_file(&p) {
+            media_paths.push(p);
+        }
+    }
+    media_paths
+}
+
+fn percent_decode_utf8(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// 扫描指定目录下的全部视频文件（按文件名升序）
 pub fn scan_dir_videos(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -762,5 +851,23 @@ speed_step = 0.25
         out.push_str("  }\n]\n");
         let parsed = FavoritesManager::parse_json(&out);
         assert_eq!(parsed, items);
+    }
+
+    #[test]
+    fn test_parse_dropped_media_paths_handles_temp_files_and_uris() {
+        let dir = std::env::temp_dir().join("termpv_drop_test");
+        let _ = fs::create_dir_all(&dir);
+        let f1 = dir.join("clip one.mp4");
+        let f2 = dir.join("clip2.mkv");
+        let _ = fs::write(&f1, b"");
+        let _ = fs::write(&f2, b"");
+
+        let raw = format!("'{}' file://{}", f1.display(), f2.to_string_lossy().replace(' ', "%20"));
+        let parsed = parse_dropped_media_paths(&raw);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], f1);
+        assert_eq!(parsed[1], f2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -741,7 +741,22 @@ impl App {
         writer: &mut W,
     ) -> Result<bool> {
         let mut mode_changed = false;
-        let actions = drain_actions(Duration::from_millis(1), &self.settings.keymap)?;
+        let (actions, dropped_paths) = drain_actions(Duration::from_millis(1), &self.settings.keymap)?;
+
+        if !dropped_paths.is_empty() {
+            let count = dropped_paths.len();
+            for path in dropped_paths {
+                self.playlist.queue.push(PlaylistEntry::from_path_or_url(
+                    path.to_string_lossy().to_string(),
+                    None,
+                ));
+            }
+            if count == 1 {
+                self.osd_state.trigger_notice("📋 已拖入播放队列 (+1)");
+            } else {
+                self.osd_state.trigger_notice("📋 已批量拖入播放队列");
+            }
+        }
 
         for action in actions {
             match action {
