@@ -107,6 +107,11 @@ impl RenderEngine {
         self.filter.adjust_hue(delta_deg)
     }
 
+    /// 重置色彩滤镜为原画
+    pub fn reset_filter(&mut self) {
+        self.filter.reset();
+    }
+
     /// 渲染当前帧到终端（先执行 3D LUT 色彩风格化，再结合 Layout 居中输出）
     pub fn render_frame<W: Write>(
         &mut self,

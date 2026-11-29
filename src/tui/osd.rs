@@ -89,6 +89,12 @@ pub struct OsdState {
     /// 是否开启常驻详细诊断面板（按 Tab 或 o 键呼出）
     pub show_stats: bool,
 
+    /// 是否开启快捷键帮助浮层（按 ? 或 F1 键呼出）
+    pub show_help: bool,
+
+    /// 非默认色彩滤镜提示标签（仅非原画时展示，保持常态极简）
+    pub filter_label: Option<&'static str>,
+
     /// 当前激活的瞬态动作浮层
     pub active_popup: Option<OsdPopup>,
 
@@ -116,6 +122,8 @@ impl Default for OsdState {
             buffered_secs: 0.0,
             buffered_bytes: 0,
             show_stats: false,
+            show_help: false,
+            filter_label: None,
             active_popup: None,
             is_visible: false,
             last_rendered_row: 0,
@@ -138,6 +146,8 @@ impl OsdState {
             buffered_secs: 0.0,
             buffered_bytes: 0,
             show_stats: false,
+            show_help: false,
+            filter_label: None,
             active_popup: None,
             is_visible: false,
             last_rendered_row: 0,
@@ -463,21 +473,38 @@ impl OsdState {
         }
     }
 
-    /// 渲染暂停浮层：优雅停留并指示时间与进度条
+    /// 渲染暂停浮层：优雅停留并指示时间与进度条（仅当处于非默认滤镜/静音时展示轻量角标）
     fn render_pause_hud(&self, out: &mut String, term_w: u16) {
         let cur = format_duration(self.current_secs);
         let tot = format_duration(self.total_secs);
 
+        let mut extra = String::new();
+        let mut extra_len = 0usize;
+        if let Some(lbl) = self.filter_label {
+            let tag = format!(" {C_BADGE_BG}{C_PEACH} {lbl} {C_RESET}{C_BAR_BG}");
+            extra_len += visible_len(&tag);
+            extra.push_str(&tag);
+        }
+        if self.muted {
+            let tag = format!(" {C_BADGE_BG}{C_RED} 静音 {C_RESET}{C_BAR_BG}");
+            extra_len += visible_len(&tag);
+            extra.push_str(&tag);
+        }
+
         let left = format!(" {C_BADGE_BG}{C_YELLOW} ⏸ PAUSED {C_RESET}{C_BAR_BG}  {C_TEXT_MAIN}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot}{C_RESET}{C_BAR_BG}  ");
         let left_visible_len = 12 + 2 + cur.len() + 1 + tot.len() + 2;
 
-        let fixed_len = left_visible_len + 3;
+        let fixed_len = left_visible_len + extra_len + 3;
         let rail_len = (term_w as usize).saturating_sub(fixed_len);
 
         out.push_str(C_BAR_BG);
         out.push_str(&left);
         if rail_len >= 8 {
             render_rail(out, rail_len, self.current_secs, self.buffered_secs, self.total_secs, C_YELLOW);
+            out.push(' ');
+        }
+        if !extra.is_empty() {
+            out.push_str(&extra);
             out.push(' ');
         }
     }
@@ -530,6 +557,34 @@ impl OsdState {
                 " {C_BADGE_BG}{C_PEACH} 🎨 色彩风格: {name} {C_RESET}{C_BAR_BG} "
             );
         }
+    }
+
+    /// 渲染动态快捷键帮助浮层（自动反映 ~/.config/termpv/config.toml 中当前生效的键位）
+    pub fn render_help_overlay(term_w: u16, term_h: u16, rows: &[(String, String)]) -> String {
+        let mut out = String::with_capacity(2048);
+        let max_rows = (term_h as usize).saturating_sub(5).max(4);
+        let start_col = if term_w > 66 { (term_w - 64) / 2 } else { 2 };
+
+        let _ = write!(
+            out,
+            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} ⌨  termpv 快捷键速查 (由 config.toml 动态生成) {C_RESET}"
+        );
+        let _ = write!(
+            out,
+            "\x1b[3;{start_col}H{C_TEXT_MUTED} 按 ? / F1 / Esc 关闭此帮助浮层{C_RESET}"
+        );
+
+        for (i, (key, desc)) in rows.iter().take(max_rows).enumerate() {
+            let row_y = 5 + i;
+            if row_y >= term_h as usize {
+                break;
+            }
+            let _ = write!(
+                out,
+                "\x1b[{row_y};{start_col}H{C_BAR_BG} {C_YELLOW}{key:<16}{C_RESET}{C_BAR_BG} {C_TEXT_MAIN}{desc:<30}{C_RESET}"
+            );
+        }
+        out
     }
 }
 

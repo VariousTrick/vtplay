@@ -1,4 +1,5 @@
 // 交互式 TUI 启动器菜单与媒体选择器
+use crate::config::RenderMode;
 use crate::error::Result;
 use crate::tui::guard::TerminalGuard;
 use crate::tui::history::{HistoryItem, HistoryManager};
@@ -69,6 +70,10 @@ enum LauncherScreen {
         selected: usize,
         scroll: usize,
     },
+    Settings {
+        selected: usize,
+        saved_notice: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -133,10 +138,10 @@ impl Launcher {
                 match key.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(KeyOutcome::Quit),
                     KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 3 } else { *selected - 1 };
+                        *selected = if *selected == 0 { 4 } else { *selected - 1 };
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 4;
+                        *selected = (*selected + 1) % 5;
                     }
                     KeyCode::Char('a') => {
                         self.settings.auto_next = !self.settings.auto_next;
@@ -149,7 +154,8 @@ impl Launcher {
                     KeyCode::Char('1') => return self.switch_screen(0),
                     KeyCode::Char('2') => return self.switch_screen(1),
                     KeyCode::Char('3') => return self.switch_screen(2),
-                    KeyCode::Char('4') => return Ok(KeyOutcome::Quit),
+                    KeyCode::Char('4') => return self.switch_screen(3),
+                    KeyCode::Char('5') => return Ok(KeyOutcome::Quit),
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         let cur = *selected;
                         return self.switch_screen(cur);
@@ -361,6 +367,59 @@ impl Launcher {
                     _ => {}
                 }
             }
+            LauncherScreen::Settings {
+                selected,
+                saved_notice,
+            } => {
+                *saved_notice = false;
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        self.screen = LauncherScreen::MainMenu { selected: 3 };
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        *selected = if *selected == 0 { 4 } else { *selected - 1 };
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *selected = (*selected + 1) % 5;
+                    }
+                    KeyCode::Left => {
+                        if *selected == 3 {
+                            self.settings.default_volume =
+                                (self.settings.default_volume - 0.05).clamp(0.1, 2.0);
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 2 {
+                            self.settings.default_render_mode =
+                                cycle_render_mode_setting(self.settings.default_render_mode, false);
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        }
+                    }
+                    KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') => {
+                        match *selected {
+                            0 => {
+                                self.settings.auto_next = !self.settings.auto_next;
+                            }
+                            1 => {
+                                self.settings.auto_scan_dir = !self.settings.auto_scan_dir;
+                            }
+                            2 => {
+                                self.settings.default_render_mode =
+                                    cycle_render_mode_setting(self.settings.default_render_mode, true);
+                            }
+                            3 => {
+                                self.settings.default_volume =
+                                    (self.settings.default_volume + 0.05).clamp(0.1, 2.0);
+                            }
+                            4 => {}
+                            _ => {}
+                        }
+                        let _ = self.settings.save();
+                        *saved_notice = true;
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok(KeyOutcome::Continue)
     }
@@ -392,7 +451,13 @@ impl Launcher {
                     scroll: 0,
                 };
             }
-            3 => return Ok(KeyOutcome::Quit),
+            3 => {
+                self.screen = LauncherScreen::Settings {
+                    selected: 0,
+                    saved_notice: false,
+                };
+            }
+            4 => return Ok(KeyOutcome::Quit),
             _ => {}
         }
         Ok(KeyOutcome::Continue)
@@ -498,6 +563,12 @@ impl Launcher {
             } => {
                 self.render_history(out, items, *selected, *scroll, term_w, term_h)?;
             }
+            LauncherScreen::Settings {
+                selected,
+                saved_notice,
+            } => {
+                self.render_settings(out, *selected, *saved_notice, term_w)?;
+            }
         }
 
         // 清除下方剩余未被覆盖的旧屏幕内容
@@ -553,6 +624,10 @@ impl Launcher {
                 "查看近期播放进度，支持一键无缝断点续播",
             ),
             (
+                "⚙   播放器设置与配置",
+                "设置连播/扫目录/默认渲染模式/音量，并写入 config.toml",
+            ),
+            (
                 "🚪  退出播放器",
                 "退出 termpv 应用程序",
             ),
@@ -597,7 +672,7 @@ impl Launcher {
         wln!(out, "  \x1b[38;2;80;90;110m{sep}\x1b[0m")?;
         wln!(
             out,
-            "  \x1b[38;2;130;140;160m快捷操作: [↑/↓ 或 j/k] 选择  [Enter] 确认  [1-4] 快捷跳转  [a/s] 切换设置  [q/Esc] 退出\x1b[0m"
+            "  \x1b[38;2;130;140;160m快捷操作: [↑/↓ 或 j/k] 选择  [Enter] 确认  [1-5] 快捷跳转  [a/s] 切换设置  [q/Esc] 退出\x1b[0m"
         )?;
 
         Ok(())
@@ -870,6 +945,114 @@ impl Launcher {
 
         Ok(())
     }
+
+    fn render_settings<W: Write>(
+        &self,
+        out: &mut W,
+        selected: usize,
+        saved_notice: bool,
+        term_w: u16,
+    ) -> Result<()> {
+        wln!(out)?;
+        wln!(
+            out,
+            "  \x1b[38;2;0;215;215;1m⚙  播放器设置与配置文件 (config.toml)\x1b[0m"
+        )?;
+        wln!(out)?;
+
+        let cfg_path = AppSettings::config_path()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "~/.config/termpv/config.toml".to_string());
+        wln!(
+            out,
+            "  \x1b[38;2;130;140;160m配置文件路径: \x1b[38;2;180;210;235m{cfg_path}\x1b[0m"
+        )?;
+        wln!(out)?;
+
+        let mode_lbl = match self.settings.default_render_mode {
+            RenderMode::Auto => "Auto (自动侦测)",
+            RenderMode::Kitty => "Kitty (GPU 原画)",
+            RenderMode::Sixel => "Sixel",
+            RenderMode::HalfBlock => "HalfBlock (真彩半块)",
+            RenderMode::Braille => "Braille (2×4 盲文)",
+            RenderMode::Ascii => "ASCII",
+        };
+        let vol_pct = (self.settings.default_volume * 100.0).round() as u32;
+
+        let rows = [
+            (
+                "自动连播下一集",
+                if self.settings.auto_next { "开启" } else { "关闭" }.to_string(),
+            ),
+            (
+                "单播时自动扫描同目录视频",
+                if self.settings.auto_scan_dir { "开启" } else { "关闭" }.to_string(),
+            ),
+            ("默认视频渲染模式", mode_lbl.to_string()),
+            ("默认启动音量 (←/→ 调节)", format!("{vol_pct}%")),
+            ("立即生成 / 写入默认 config.toml", "按 Enter 写入".to_string()),
+        ];
+
+        for (i, (label, val)) in rows.iter().enumerate() {
+            if i == selected {
+                wln!(
+                    out,
+                    "  \x1b[48;2;0;100;140;38;2;255;255;255;1m ▶ {:<28} : {:<22} \x1b[0m",
+                    label,
+                    val
+                )?;
+            } else {
+                wln!(
+                    out,
+                    "    \x1b[38;2;200;210;220m{:<28}\x1b[0m : \x1b[38;2;166;227;161m{}\x1b[0m",
+                    label,
+                    val
+                )?;
+            }
+            wln!(out)?;
+        }
+
+        if saved_notice {
+            wln!(
+                out,
+                "  \x1b[38;2;166;227;161;1m✅ 已保存至 config.toml（键位自定义可直接编辑该文件的 [keys] 段落）\x1b[0m"
+            )?;
+        } else {
+            wln!(
+                out,
+                "  \x1b[38;2;140;150;170m提示: 如需自定义快进秒数或改键，可直接编辑 config.toml 的 [keys] 段\x1b[0m"
+            )?;
+        }
+
+        let sep_len = (term_w as usize).clamp(35, 70);
+        let sep: String = "─".repeat(sep_len);
+        wln!(out, "  \x1b[38;2;80;90;110m{sep}\x1b[0m")?;
+        wln!(
+            out,
+            "  \x1b[38;2;130;140;160m[↑/↓] 选择   [Enter/Space/←/→] 切换与保存   [Esc] 返回主菜单\x1b[0m"
+        )?;
+
+        Ok(())
+    }
+}
+
+fn cycle_render_mode_setting(mode: RenderMode, forward: bool) -> RenderMode {
+    let order = [
+        RenderMode::Auto,
+        RenderMode::Kitty,
+        RenderMode::HalfBlock,
+        RenderMode::Braille,
+        RenderMode::Ascii,
+    ];
+    let pos = order.iter().position(|&m| m == mode).unwrap_or(0);
+    let next = if forward {
+        (pos + 1) % order.len()
+    } else if pos == 0 {
+        order.len() - 1
+    } else {
+        pos - 1
+    };
+    order[next]
 }
 
 fn format_bytes(bytes: u64) -> String {

@@ -1,9 +1,9 @@
-// 终端键盘输入与交互动作映射模块
+// 终端键盘输入与参数化动作映射模块
 use crate::error::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use std::time::Duration;
 
-/// 播放器受支持的用户动作指令
+/// 播放器受支持的用户动作指令（支持参数化配置，如 seek +5 / seek -60 / volume +0.05）
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlayerAction {
     /// 暂停 / 播放切换
@@ -14,14 +14,18 @@ pub enum PlayerAction {
     AdjustVolume(f32),
     /// 静音切换
     ToggleMute,
-    /// 切换渲染模式（Kitty -> HalfBlock -> Ascii 轮转）
+    /// 切换渲染模式（Kitty -> HalfBlock -> Braille -> Ascii 轮转）
     CycleRenderMode,
     /// 切换色彩风格滤镜（原画 -> 暗调留肤 -> 罪恶之城红 -> 赛博蓝等）
     CycleColorFilter,
     /// 实时旋转自定义留色色相角度（度）
     AdjustFilterHue(i16),
-    /// 切换 OSD 信息显示
+    /// 切换 OSD 详细统计信息显示
     ToggleOsd,
+    /// 开关内置快捷键帮助浮层
+    ToggleHelp,
+    /// 一键重置默认画面与播放状态（原画 / 1.0x / 清除 A-B 循环）
+    ResetState,
     /// Esc 分层退回/关闭浮层（若无浮层则忽略，避免误退）
     BackOrClose,
     /// 开关右侧分屏播放列表
@@ -44,28 +48,443 @@ pub enum PlayerAction {
     /// 盲切下一集 / 上一集 (> / <)
     NextTrack,
     PrevTrack,
+    /// A-B 片段循环三态切换（预留接口）
+    AbLoop,
+    /// 播放倍速档位调节（预留接口）
+    SpeedUp,
+    SpeedDown,
+    SpeedReset,
     /// 退出播放
     Quit,
     /// 无需响应的按键
     None,
 }
 
+/// 可序列化的按键组合定义
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyCombo {
+    pub code: KeyCode,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+impl KeyCombo {
+    pub const fn new(code: KeyCode) -> Self {
+        Self {
+            code,
+            shift: false,
+            ctrl: false,
+            alt: false,
+        }
+    }
+
+    pub const fn with_shift(code: KeyCode) -> Self {
+        Self {
+            code,
+            shift: true,
+            ctrl: false,
+            alt: false,
+        }
+    }
+
+    pub const fn with_ctrl(code: KeyCode) -> Self {
+        Self {
+            code,
+            shift: false,
+            ctrl: true,
+            alt: false,
+        }
+    }
+
+    /// 判断终端传入的 KeyEvent 是否匹配当前键位组合
+    pub fn matches(&self, key: KeyEvent) -> bool {
+        let ev_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let ev_alt = key.modifiers.contains(KeyModifiers::ALT);
+        let ev_shift = key.modifiers.contains(KeyModifiers::SHIFT);
+
+        if self.ctrl != ev_ctrl || self.alt != ev_alt {
+            return false;
+        }
+
+        // 字母/符号键在终端里按 Shift 会直接表现为大写字母或符号（如 'R'、'?'、'{'、'>'），
+        // 此时不额外要求 shift 标志；方向键/功能键则需要严格匹配 shift 修饰符。
+        match self.code {
+            KeyCode::Char(c) => {
+                if let KeyCode::Char(ev_c) = key.code {
+                    ev_c == c
+                } else {
+                    false
+                }
+            }
+            _ => key.code == self.code && self.shift == ev_shift,
+        }
+    }
+
+    /// 格式化为配置文件与帮助浮层可读字符串
+    pub fn format_name(&self) -> String {
+        let mut prefix = String::new();
+        if self.ctrl {
+            prefix.push_str("ctrl+");
+        }
+        if self.alt {
+            prefix.push_str("alt+");
+        }
+        if self.shift && !matches!(self.code, KeyCode::Char(_)) {
+            prefix.push_str("shift+");
+        }
+        let key_part = match self.code {
+            KeyCode::Char(' ') => "space".to_string(),
+            KeyCode::Char(c) => c.to_string(),
+            KeyCode::Left => "left".to_string(),
+            KeyCode::Right => "right".to_string(),
+            KeyCode::Up => "up".to_string(),
+            KeyCode::Down => "down".to_string(),
+            KeyCode::Enter => "enter".to_string(),
+            KeyCode::Esc => "esc".to_string(),
+            KeyCode::Tab => "tab".to_string(),
+            KeyCode::Backspace => "backspace".to_string(),
+            KeyCode::Delete => "delete".to_string(),
+            KeyCode::F(n) => format!("f{n}"),
+            other => format!("{other:?}").to_lowercase(),
+        };
+        format!("{prefix}{key_part}")
+    }
+}
+
+/// 解析配置文件中的按键字符串（如 "right", "shift+up", "ctrl+c", "R", "?"）
+pub fn parse_key_combo(spec: &str) -> Option<KeyCombo> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // 处理单独的 '+' 号键（不能按 '+' 分割成空串）
+    if trimmed == "+" {
+        return Some(KeyCombo::new(KeyCode::Char('+')));
+    }
+
+    let parts: Vec<&str> = trimmed.split('+').collect();
+    let mut shift = false;
+    let mut ctrl = false;
+    let mut alt = false;
+
+    for &mod_part in &parts[..parts.len() - 1] {
+        match mod_part.trim().to_ascii_lowercase().as_str() {
+            "shift" | "s" => shift = true,
+            "ctrl" | "control" | "c" => ctrl = true,
+            "alt" | "meta" | "m" => alt = true,
+            _ => return None,
+        }
+    }
+
+    let last = parts[parts.len() - 1].trim();
+    let lower = last.to_ascii_lowercase();
+    let code = match lower.as_str() {
+        "space" => KeyCode::Char(' '),
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "enter" | "return" => KeyCode::Enter,
+        "esc" | "escape" => KeyCode::Esc,
+        "tab" => KeyCode::Tab,
+        "backspace" | "bs" => KeyCode::Backspace,
+        "delete" | "del" => KeyCode::Delete,
+        "plus" => KeyCode::Char('+'),
+        _ if lower.starts_with('f') && lower.len() <= 3 => {
+            if let Ok(n) = lower[1..].parse::<u8>() {
+                KeyCode::F(n)
+            } else {
+                return None;
+            }
+        }
+        _ => {
+            let mut chars = last.chars();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            let effective_ch = if shift && ch.is_ascii_alphabetic() {
+                ch.to_ascii_uppercase()
+            } else {
+                ch
+            };
+            KeyCode::Char(effective_ch)
+        }
+    };
+
+    Some(KeyCombo {
+        code,
+        shift,
+        ctrl,
+        alt,
+    })
+}
+
+/// 解析动作字符串（如 "seek +5", "seek -60", "ab-loop", "reset", "help"）
+pub fn parse_action(spec: &str) -> Option<PlayerAction> {
+    let trimmed = spec.trim();
+    let mut parts = trimmed.split_whitespace();
+    let cmd = parts.next()?.to_ascii_lowercase();
+    let arg = parts.next();
+
+    match cmd.as_str() {
+        "pause" | "toggle-pause" => Some(PlayerAction::TogglePause),
+        "seek" => {
+            let secs = arg?.trim_start_matches('+').parse::<i64>().ok()?;
+            Some(PlayerAction::Seek(secs))
+        }
+        "volume" => {
+            let raw = arg?;
+            let val = if let Some(pct) = raw.strip_suffix('%') {
+                pct.trim_start_matches('+').parse::<f32>().ok()? / 100.0
+            } else {
+                raw.trim_start_matches('+').parse::<f32>().ok()?
+            };
+            Some(PlayerAction::AdjustVolume(val))
+        }
+        "mute" | "toggle-mute" => Some(PlayerAction::ToggleMute),
+        "cycle-mode" | "mode" => Some(PlayerAction::CycleRenderMode),
+        "cycle-filter" | "filter" => Some(PlayerAction::CycleColorFilter),
+        "hue" => {
+            let deg = arg?.trim_start_matches('+').parse::<i16>().ok()?;
+            Some(PlayerAction::AdjustFilterHue(deg))
+        }
+        "osd" | "stats" => Some(PlayerAction::ToggleOsd),
+        "help" => Some(PlayerAction::ToggleHelp),
+        "reset" => Some(PlayerAction::ResetState),
+        "close" | "back" => Some(PlayerAction::BackOrClose),
+        "playlist" | "toggle-playlist" => Some(PlayerAction::TogglePlaylist),
+        "playlist-up" => Some(PlayerAction::PlaylistUp),
+        "playlist-down" => Some(PlayerAction::PlaylistDown),
+        "playlist-tab-prev" => Some(PlayerAction::PlaylistTabPrev),
+        "playlist-tab-next" => Some(PlayerAction::PlaylistTabNext),
+        "playlist-tab" => {
+            let idx = arg?.parse::<usize>().ok()?;
+            Some(PlayerAction::PlaylistTabSelect(idx.saturating_sub(1)))
+        }
+        "playlist-play" => Some(PlayerAction::PlaylistPlaySelected),
+        "playlist-remove" => Some(PlayerAction::PlaylistRemoveSelected),
+        "favorite" | "fav" => Some(PlayerAction::ToggleFavorite),
+        "auto-next" => Some(PlayerAction::ToggleAutoNext),
+        "next" => Some(PlayerAction::NextTrack),
+        "prev" => Some(PlayerAction::PrevTrack),
+        "ab-loop" => Some(PlayerAction::AbLoop),
+        "speed-up" => Some(PlayerAction::SpeedUp),
+        "speed-down" => Some(PlayerAction::SpeedDown),
+        "speed-reset" => Some(PlayerAction::SpeedReset),
+        "quit" => Some(PlayerAction::Quit),
+        "none" | "noop" => Some(PlayerAction::None),
+        _ => None,
+    }
+}
+
+/// 格式化动作为配置文件字符串
+pub fn format_action(action: PlayerAction) -> String {
+    match action {
+        PlayerAction::TogglePause => "pause".to_string(),
+        PlayerAction::Seek(s) if s >= 0 => format!("seek +{s}"),
+        PlayerAction::Seek(s) => format!("seek {s}"),
+        PlayerAction::AdjustVolume(v) if v >= 0.0 => format!("volume +{v:.2}"),
+        PlayerAction::AdjustVolume(v) => format!("volume {v:.2}"),
+        PlayerAction::ToggleMute => "mute".to_string(),
+        PlayerAction::CycleRenderMode => "cycle-mode".to_string(),
+        PlayerAction::CycleColorFilter => "cycle-filter".to_string(),
+        PlayerAction::AdjustFilterHue(d) if d >= 0 => format!("hue +{d}"),
+        PlayerAction::AdjustFilterHue(d) => format!("hue {d}"),
+        PlayerAction::ToggleOsd => "osd".to_string(),
+        PlayerAction::ToggleHelp => "help".to_string(),
+        PlayerAction::ResetState => "reset".to_string(),
+        PlayerAction::BackOrClose => "close".to_string(),
+        PlayerAction::TogglePlaylist => "playlist".to_string(),
+        PlayerAction::PlaylistUp => "playlist-up".to_string(),
+        PlayerAction::PlaylistDown => "playlist-down".to_string(),
+        PlayerAction::PlaylistTabPrev => "playlist-tab-prev".to_string(),
+        PlayerAction::PlaylistTabNext => "playlist-tab-next".to_string(),
+        PlayerAction::PlaylistTabSelect(i) => format!("playlist-tab {}", i + 1),
+        PlayerAction::PlaylistPlaySelected => "playlist-play".to_string(),
+        PlayerAction::PlaylistRemoveSelected => "playlist-remove".to_string(),
+        PlayerAction::ToggleFavorite => "favorite".to_string(),
+        PlayerAction::ToggleAutoNext => "auto-next".to_string(),
+        PlayerAction::NextTrack => "next".to_string(),
+        PlayerAction::PrevTrack => "prev".to_string(),
+        PlayerAction::AbLoop => "ab-loop".to_string(),
+        PlayerAction::SpeedUp => "speed-up".to_string(),
+        PlayerAction::SpeedDown => "speed-down".to_string(),
+        PlayerAction::SpeedReset => "speed-reset".to_string(),
+        PlayerAction::Quit => "quit".to_string(),
+        PlayerAction::None => "none".to_string(),
+    }
+}
+
+/// 动作的中文帮助说明（用于动态生成 `?` 帮助浮层）
+pub fn describe_action(action: PlayerAction) -> String {
+    match action {
+        PlayerAction::TogglePause => "暂停 / 恢复播放".to_string(),
+        PlayerAction::Seek(s) if s > 0 => format!("快进 {s} 秒"),
+        PlayerAction::Seek(s) => format!("快退 {} 秒", s.abs()),
+        PlayerAction::AdjustVolume(v) if v > 0.0 => {
+            format!("音量 +{}%", (v * 100.0).round() as i32)
+        }
+        PlayerAction::AdjustVolume(v) => {
+            format!("音量 -{}%", (v.abs() * 100.0).round() as i32)
+        }
+        PlayerAction::ToggleMute => "静音 / 取消静音".to_string(),
+        PlayerAction::CycleRenderMode => "切换渲染模式".to_string(),
+        PlayerAction::CycleColorFilter => "切换 3D LUT 色彩风格".to_string(),
+        PlayerAction::AdjustFilterHue(d) if d > 0 => format!("自定义色相 +{d}°"),
+        PlayerAction::AdjustFilterHue(d) => format!("自定义色相 {d}°"),
+        PlayerAction::ToggleOsd => "显示 / 隐藏详细状态栏".to_string(),
+        PlayerAction::ToggleHelp => "打开 / 关闭快捷键帮助".to_string(),
+        PlayerAction::ResetState => "一键重置默认状态".to_string(),
+        PlayerAction::BackOrClose => "分层关闭当前浮层".to_string(),
+        PlayerAction::TogglePlaylist => "开关右侧播放列表".to_string(),
+        PlayerAction::PlaylistUp => "列表光标上移".to_string(),
+        PlayerAction::PlaylistDown => "列表光标下移".to_string(),
+        PlayerAction::PlaylistTabPrev => "列表上一栏 Tab".to_string(),
+        PlayerAction::PlaylistTabNext => "列表下一栏 Tab".to_string(),
+        PlayerAction::PlaylistTabSelect(i) => format!("列表直达第 {} 栏", i + 1),
+        PlayerAction::PlaylistPlaySelected => "播放列表选中视频".to_string(),
+        PlayerAction::PlaylistRemoveSelected => "从列表/收藏移除".to_string(),
+        PlayerAction::ToggleFavorite => "收藏 / 取消收藏".to_string(),
+        PlayerAction::ToggleAutoNext => "开关自动连播".to_string(),
+        PlayerAction::NextTrack => "下一集".to_string(),
+        PlayerAction::PrevTrack => "上一集".to_string(),
+        PlayerAction::AbLoop => "A-B 片段循环 (即将接入)".to_string(),
+        PlayerAction::SpeedUp => "加速档位 (即将接入)".to_string(),
+        PlayerAction::SpeedDown => "减速档位 (即将接入)".to_string(),
+        PlayerAction::SpeedReset => "重置 1.0x 倍速 (即将接入)".to_string(),
+        PlayerAction::Quit => "退出播放器".to_string(),
+        PlayerAction::None => "无动作".to_string(),
+    }
+}
+
+/// 可配置的键位映射表
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyMap {
+    pub bindings: Vec<(KeyCombo, PlayerAction)>,
+}
+
+impl Default for KeyMap {
+    fn default() -> Self {
+        use KeyCode::*;
+        let bindings = vec![
+            (KeyCombo::with_ctrl(Char('c')), PlayerAction::Quit),
+            (KeyCombo::new(Char('q')), PlayerAction::Quit),
+            (KeyCombo::new(Esc), PlayerAction::BackOrClose),
+            (KeyCombo::new(Char(' ')), PlayerAction::TogglePause),
+            // 方向键：视频进度（默认 ±5s / ±60s，可通过 config.toml 自定义）
+            (KeyCombo::with_shift(Right), PlayerAction::PlaylistTabNext),
+            (KeyCombo::with_shift(Left), PlayerAction::PlaylistTabPrev),
+            (KeyCombo::with_shift(Up), PlayerAction::PlaylistUp),
+            (KeyCombo::with_shift(Down), PlayerAction::PlaylistDown),
+            (KeyCombo::new(Right), PlayerAction::Seek(5)),
+            (KeyCombo::new(Left), PlayerAction::Seek(-5)),
+            (KeyCombo::new(Up), PlayerAction::Seek(60)),
+            (KeyCombo::new(Down), PlayerAction::Seek(-60)),
+            // 播放列表控制
+            (KeyCombo::new(Char('p')), PlayerAction::TogglePlaylist),
+            (KeyCombo::new(Char('k')), PlayerAction::PlaylistUp),
+            (KeyCombo::new(Char('j')), PlayerAction::PlaylistDown),
+            (KeyCombo::new(Char('1')), PlayerAction::PlaylistTabSelect(0)),
+            (KeyCombo::new(Char('2')), PlayerAction::PlaylistTabSelect(1)),
+            (KeyCombo::new(Char('3')), PlayerAction::PlaylistTabSelect(2)),
+            (KeyCombo::new(Enter), PlayerAction::PlaylistPlaySelected),
+            (KeyCombo::new(Delete), PlayerAction::PlaylistRemoveSelected),
+            (KeyCombo::new(Backspace), PlayerAction::PlaylistRemoveSelected),
+            (KeyCombo::new(Char('f')), PlayerAction::ToggleFavorite),
+            (KeyCombo::new(Char('a')), PlayerAction::ToggleAutoNext),
+            (KeyCombo::new(Char('>')), PlayerAction::NextTrack),
+            (KeyCombo::new(Char('.')), PlayerAction::NextTrack),
+            (KeyCombo::new(Char('<')), PlayerAction::PrevTrack),
+            (KeyCombo::new(Char(',')), PlayerAction::PrevTrack),
+            // 音量与静音
+            (KeyCombo::new(Char('+')), PlayerAction::AdjustVolume(0.05)),
+            (KeyCombo::new(Char('=')), PlayerAction::AdjustVolume(0.05)),
+            (KeyCombo::new(Char('0')), PlayerAction::AdjustVolume(0.05)),
+            (KeyCombo::new(Char('-')), PlayerAction::AdjustVolume(-0.05)),
+            (KeyCombo::new(Char('_')), PlayerAction::AdjustVolume(-0.05)),
+            (KeyCombo::new(Char('9')), PlayerAction::AdjustVolume(-0.05)),
+            (KeyCombo::new(Char('x')), PlayerAction::ToggleMute),
+            // 画面、滤镜、OSD、重置与帮助
+            (KeyCombo::new(Char('m')), PlayerAction::CycleRenderMode),
+            (KeyCombo::new(Char('c')), PlayerAction::CycleColorFilter),
+            (KeyCombo::new(Char('{')), PlayerAction::AdjustFilterHue(-10)),
+            (KeyCombo::new(Char('}')), PlayerAction::AdjustFilterHue(10)),
+            (KeyCombo::new(Char('o')), PlayerAction::ToggleOsd),
+            (KeyCombo::new(Tab), PlayerAction::ToggleOsd),
+            (KeyCombo::new(Char('R')), PlayerAction::ResetState),
+            (KeyCombo::new(Char('?')), PlayerAction::ToggleHelp),
+            (KeyCombo::new(F(1)), PlayerAction::ToggleHelp),
+            // 释放出来的 l 与 [/] 留给 A-B 循环与倍速
+            (KeyCombo::new(Char('l')), PlayerAction::AbLoop),
+            (KeyCombo::new(Char('[')), PlayerAction::SpeedDown),
+            (KeyCombo::new(Char(']')), PlayerAction::SpeedUp),
+        ];
+        Self { bindings }
+    }
+}
+
+impl KeyMap {
+    /// 覆盖或新增单条按键绑定
+    pub fn set_binding(&mut self, combo: KeyCombo, action: PlayerAction) {
+        if let Some(pos) = self.bindings.iter().position(|(k, _)| *k == combo) {
+            self.bindings[pos].1 = action;
+        } else {
+            self.bindings.push((combo, action));
+        }
+    }
+
+    /// 将终端按键事件映射为动作
+    pub fn resolve(&self, key: KeyEvent) -> PlayerAction {
+        for (combo, action) in &self.bindings {
+            if combo.matches(key) {
+                return *action;
+            }
+        }
+        PlayerAction::None
+    }
+
+    /// 按动作去重聚合生成动态帮助清单（反映当前生效的配置文件）
+    pub fn help_rows(&self) -> Vec<(String, String)> {
+        let mut rows: Vec<(String, PlayerAction)> = Vec::new();
+        for (combo, action) in &self.bindings {
+            if *action == PlayerAction::None || *combo == KeyCombo::with_ctrl(KeyCode::Char('c')) {
+                continue;
+            }
+            let key_label = combo.format_name();
+            if let Some((_, _)) = rows.iter().find(|(_, a)| *a == *action) {
+                if let Some(entry) = rows.iter_mut().find(|(_, a)| *a == *action) {
+                    if entry.0.len() < 18 {
+                        entry.0.push_str(" / ");
+                        entry.0.push_str(&key_label);
+                    }
+                }
+            } else {
+                rows.push((key_label, *action));
+            }
+        }
+        rows.into_iter()
+            .map(|(k, a)| (k, describe_action(a)))
+            .collect()
+    }
+}
+
 /// 非阻塞轮询并排空当前所有待处理按键事件，防止按键积压卡死
-pub fn drain_actions(initial_timeout: Duration) -> Result<Vec<PlayerAction>> {
+pub fn drain_actions(initial_timeout: Duration, keymap: &KeyMap) -> Result<Vec<PlayerAction>> {
     let mut actions = Vec::new();
 
-    // 先用初始超时等待首个事件（如无事件立即返回）
     if !event::poll(initial_timeout)? {
         return Ok(actions);
     }
 
-    // 循环排空所有积压事件
     while event::poll(Duration::ZERO)? {
         let Event::Key(key_event) = event::read()? else {
             continue;
         };
 
-        let action = map_key_to_action(key_event);
+        let action = keymap.resolve(key_event);
         if action != PlayerAction::None {
             actions.push(action);
         }
@@ -74,49 +493,47 @@ pub fn drain_actions(initial_timeout: Duration) -> Result<Vec<PlayerAction>> {
     Ok(actions)
 }
 
-/// 将键盘事件扁平映射为业务动作，避免深层分支嵌套
-fn map_key_to_action(key: KeyEvent) -> PlayerAction {
-    // 捕获 Ctrl+C 中断信号
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-        return PlayerAction::Quit;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_key_and_action_roundtrip() {
+        let combo = parse_key_combo("shift+right").unwrap();
+        assert_eq!(combo.code, KeyCode::Right);
+        assert!(combo.shift);
+
+        let seek = parse_action("seek +15").unwrap();
+        assert_eq!(seek, PlayerAction::Seek(15));
+        assert_eq!(format_action(seek), "seek +15");
+
+        let back = parse_action("seek -3").unwrap();
+        assert_eq!(back, PlayerAction::Seek(-3));
+        assert_eq!(format_action(back), "seek -3");
     }
 
-    let has_shift = key.modifiers.contains(KeyModifiers::SHIFT);
-
-    match key.code {
-        KeyCode::Char('q') => PlayerAction::Quit,
-        KeyCode::Esc => PlayerAction::BackOrClose,
-        KeyCode::Char(' ') => PlayerAction::TogglePause,
-        KeyCode::Right if has_shift => PlayerAction::PlaylistTabNext,
-        KeyCode::Left if has_shift => PlayerAction::PlaylistTabPrev,
-        KeyCode::Up if has_shift => PlayerAction::PlaylistUp,
-        KeyCode::Down if has_shift => PlayerAction::PlaylistDown,
-        KeyCode::Right => PlayerAction::Seek(5),
-        KeyCode::Left => PlayerAction::Seek(-5),
-        KeyCode::Up => PlayerAction::Seek(60),
-        KeyCode::Down => PlayerAction::Seek(-60),
-        KeyCode::Char('k') => PlayerAction::PlaylistUp,
-        KeyCode::Char('j') => PlayerAction::PlaylistDown,
-        KeyCode::Char('p') => PlayerAction::TogglePlaylist,
-        KeyCode::Char('1') => PlayerAction::PlaylistTabSelect(0),
-        KeyCode::Char('2') => PlayerAction::PlaylistTabSelect(1),
-        KeyCode::Char('3') => PlayerAction::PlaylistTabSelect(2),
-        KeyCode::Enter => PlayerAction::PlaylistPlaySelected,
-        KeyCode::Delete | KeyCode::Backspace => PlayerAction::PlaylistRemoveSelected,
-        KeyCode::Char('f') => PlayerAction::ToggleFavorite,
-        KeyCode::Char('a') => PlayerAction::ToggleAutoNext,
-        KeyCode::Char('>') | KeyCode::Char('.') => PlayerAction::NextTrack,
-        KeyCode::Char('<') | KeyCode::Char(',') => PlayerAction::PrevTrack,
-        KeyCode::Char('l') => PlayerAction::Seek(10),
-        KeyCode::Char('h') => PlayerAction::Seek(-10),
-        KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('0') => PlayerAction::AdjustVolume(0.05),
-        KeyCode::Char('-') | KeyCode::Char('_') | KeyCode::Char('9') => PlayerAction::AdjustVolume(-0.05),
-        KeyCode::Char('x') => PlayerAction::ToggleMute,
-        KeyCode::Char('m') => PlayerAction::CycleRenderMode,
-        KeyCode::Char('c') => PlayerAction::CycleColorFilter,
-        KeyCode::Char('[') => PlayerAction::AdjustFilterHue(-10),
-        KeyCode::Char(']') => PlayerAction::AdjustFilterHue(10),
-        KeyCode::Char('o') | KeyCode::Tab => PlayerAction::ToggleOsd,
-        _ => PlayerAction::None,
+    #[test]
+    fn test_default_keymap_frees_l_and_brackets() {
+        let km = KeyMap::default();
+        assert_eq!(
+            km.resolve(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)),
+            PlayerAction::AbLoop
+        );
+        assert_eq!(
+            km.resolve(KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE)),
+            PlayerAction::SpeedDown
+        );
+        assert_eq!(
+            km.resolve(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE)),
+            PlayerAction::SpeedUp
+        );
+        assert_eq!(
+            km.resolve(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT)),
+            PlayerAction::ResetState
+        );
+        assert_eq!(
+            km.resolve(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::SHIFT)),
+            PlayerAction::ToggleHelp
+        );
     }
 }

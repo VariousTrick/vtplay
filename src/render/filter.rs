@@ -95,6 +95,12 @@ impl ColorFilter {
         (self.preset, self.custom_hue_deg())
     }
 
+    /// 重置回原画风格
+    pub fn reset(&mut self) {
+        self.preset = ColorFilterPreset::Original;
+        self.rebuild_lut();
+    }
+
     /// 对 RGB24 帧缓冲执行原地定点整数三线性插值映射（1080p ~1.5ms，零堆内存分配、零色阶断层）
     pub fn apply_in_place(&self, rgb_data: &mut [u8]) {
         if self.preset == ColorFilterPreset::Original || self.lut.len() != LUT_N * LUT_N * LUT_N {

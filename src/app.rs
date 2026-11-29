@@ -47,7 +47,19 @@ impl App {
     }
 
     pub fn with_playlist(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) -> Self {
-        let osd = OsdState::new(config.render_mode, config.volume, config.mute);
+        let settings = AppSettings::load();
+        let mut effective_config = config;
+        if effective_config.render_mode == RenderMode::Auto {
+            effective_config.render_mode = settings.default_render_mode;
+        }
+        if (effective_config.volume - 1.0).abs() < 1e-4 {
+            effective_config.volume = settings.default_volume;
+        }
+        let osd = OsdState::new(
+            effective_config.render_mode,
+            effective_config.volume,
+            effective_config.mute,
+        );
         let playing_idx = if queue.is_empty() {
             None
         } else {
@@ -55,12 +67,15 @@ impl App {
         };
 
         Self {
-            render_engine: RenderEngine::new(config.render_mode, config.color_filter),
-            config,
+            render_engine: RenderEngine::new(
+                effective_config.render_mode,
+                effective_config.color_filter,
+            ),
+            config: effective_config,
             clock: MasterClock::new(),
             osd_state: osd,
             playlist: PlaylistState::new(queue, playing_idx),
-            settings: AppSettings::load(),
+            settings,
             pending_switch: None,
             running: true,
             last_seek_at: None,
@@ -285,6 +300,12 @@ impl App {
                     );
                     out_writer.write_all(sb.as_bytes())?;
                 }
+                if self.osd_state.show_help {
+                    let help_rows = self.settings.keymap.help_rows();
+                    let help_str =
+                        OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
+                    out_writer.write_all(help_str.as_bytes())?;
+                }
                 out_writer.flush()?;
                 thread::sleep(Duration::from_millis(16));
                 continue;
@@ -367,6 +388,12 @@ impl App {
                         &self.settings,
                     );
                     out_writer.write_all(sb.as_bytes())?;
+                }
+                if self.osd_state.show_help {
+                    let help_rows = self.settings.keymap.help_rows();
+                    let help_str =
+                        OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
+                    out_writer.write_all(help_str.as_bytes())?;
                 }
                 out_writer.flush()?;
                 continue;
@@ -481,6 +508,11 @@ impl App {
                     &self.settings,
                 );
                 out_writer.write_all(sb.as_bytes())?;
+            }
+            if self.osd_state.show_help {
+                let help_rows = self.settings.keymap.help_rows();
+                let help_str = OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
+                out_writer.write_all(help_str.as_bytes())?;
             }
             out_writer.flush()?;
         }
@@ -638,7 +670,7 @@ impl App {
         writer: &mut W,
     ) -> Result<bool> {
         let mut mode_changed = false;
-        let actions = drain_actions(Duration::from_millis(1))?;
+        let actions = drain_actions(Duration::from_millis(1), &self.settings.keymap)?;
 
         for action in actions {
             match action {
@@ -650,6 +682,11 @@ impl App {
                     if self.playlist.visible {
                         self.playlist.visible = false;
                         self.needs_paused_redraw = true;
+                    } else if self.osd_state.show_help {
+                        self.osd_state.show_help = false;
+                        self.needs_paused_redraw = true;
+                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        writer.flush()?;
                     } else if self.osd_state.show_stats {
                         self.osd_state.show_stats = false;
                     } else if self.osd_state.active_popup.is_some() && !self.osd_state.paused {
@@ -766,6 +803,12 @@ impl App {
                 PlayerAction::CycleColorFilter => {
                     let (preset, custom_hue) = self.render_engine.cycle_filter();
                     self.needs_paused_redraw = true;
+                    self.osd_state.filter_label =
+                        if preset == crate::render::filter::ColorFilterPreset::Original {
+                            None
+                        } else {
+                            Some(preset.display_name())
+                        };
                     let hue = if preset == crate::render::filter::ColorFilterPreset::CustomHue {
                         Some(custom_hue)
                     } else {
@@ -776,10 +819,31 @@ impl App {
                 PlayerAction::AdjustFilterHue(delta) => {
                     let (preset, hue) = self.render_engine.adjust_filter_hue(delta as f32);
                     self.needs_paused_redraw = true;
+                    self.osd_state.filter_label = Some(preset.display_name());
                     self.osd_state.trigger_filter(preset, Some(hue));
                 }
                 PlayerAction::ToggleOsd => {
                     self.osd_state.toggle_stats();
+                }
+                PlayerAction::ToggleHelp => {
+                    self.osd_state.show_help = !self.osd_state.show_help;
+                    if !self.osd_state.show_help {
+                        self.needs_paused_redraw = true;
+                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        writer.flush()?;
+                    }
+                }
+                PlayerAction::ResetState => {
+                    self.render_engine.reset_filter();
+                    self.osd_state.filter_label = None;
+                    self.needs_paused_redraw = true;
+                    self.osd_state.trigger_notice("🔄 已重置为默认状态 (原画)");
+                }
+                PlayerAction::AbLoop
+                | PlayerAction::SpeedUp
+                | PlayerAction::SpeedDown
+                | PlayerAction::SpeedReset => {
+                    self.osd_state.trigger_notice("⏳ 该功能将在下一阶段接入");
                 }
                 PlayerAction::AdjustVolume(delta) => {
                     let next = (pipeline.volume() + delta).clamp(0.0, 2.0);

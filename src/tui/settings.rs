@@ -1,5 +1,7 @@
-// 持久化用户设置（自动连播 / 自动扫描同目录）与收藏夹管理模块
+// 持久化用户设置（config.toml / 键位映射 / 自动连播 / 扫描同目录）与收藏夹管理模块
+use crate::config::RenderMode;
 use crate::error::Result;
+use crate::tui::event::{format_action, parse_action, parse_key_combo, KeyMap};
 use crate::tui::history::HistoryManager;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -54,13 +56,23 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(|base| base.join("termpv"))
 }
 
-/// 用户持久化偏好设置
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 用户持久化偏好设置（存储于 ~/.config/termpv/config.toml）
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppSettings {
     /// 播放结束时是否自动连播列表下一集
     pub auto_next: bool,
     /// 打开单个本地视频时是否自动扫描同目录视频加入当前列表
     pub auto_scan_dir: bool,
+    /// 默认渲染模式
+    pub default_render_mode: RenderMode,
+    /// 默认启动音量 (0.1 ~ 2.0)
+    pub default_volume: f32,
+    /// 倍速档位表
+    pub speed_presets: Vec<f32>,
+    /// 自定义按键映射（未覆盖项使用默认键位）
+    pub keymap: KeyMap,
+    /// 用户在 [keys] 段落中显式覆盖的原始条目（用于无损回写 config.toml）
+    pub custom_key_overrides: Vec<(String, String)>,
 }
 
 impl Default for AppSettings {
@@ -68,38 +80,175 @@ impl Default for AppSettings {
         Self {
             auto_next: true,
             auto_scan_dir: true,
+            default_render_mode: RenderMode::Auto,
+            default_volume: 1.0,
+            speed_presets: vec![0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0],
+            keymap: KeyMap::default(),
+            custom_key_overrides: Vec::new(),
         }
     }
 }
 
 impl AppSettings {
-    fn path() -> Option<PathBuf> {
+    pub fn config_path() -> Option<PathBuf> {
+        config_dir().map(|d| d.join("config.toml"))
+    }
+
+    fn legacy_json_path() -> Option<PathBuf> {
         config_dir().map(|d| d.join("settings.json"))
     }
 
     pub fn load() -> Self {
-        let Some(p) = Self::path() else {
-            return Self::default();
-        };
-        let Ok(content) = fs::read_to_string(p) else {
-            return Self::default();
-        };
-        Self::parse_json(&content)
+        if let Some(p) = Self::config_path() {
+            if let Ok(content) = fs::read_to_string(&p) {
+                return Self::parse_toml(&content);
+            }
+        }
+        // 兼容旧版 settings.json 迁移
+        if let Some(legacy) = Self::legacy_json_path() {
+            if let Ok(content) = fs::read_to_string(&legacy) {
+                return Self::parse_json(&content);
+            }
+        }
+        Self::default()
     }
 
     pub fn save(&self) -> Result<()> {
-        let Some(p) = Self::path() else {
+        let Some(p) = Self::config_path() else {
             return Ok(());
         };
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)?;
         }
-        let json = format!(
-            "{{\n  \"auto_next\": {},\n  \"auto_scan_dir\": {}\n}}\n",
-            self.auto_next, self.auto_scan_dir
-        );
-        fs::write(p, json)?;
+        fs::write(p, self.to_toml())?;
         Ok(())
+    }
+
+    pub fn to_toml(&self) -> String {
+        let mode_str = match self.default_render_mode {
+            RenderMode::Auto => "auto",
+            RenderMode::Kitty => "kitty",
+            RenderMode::Sixel => "sixel",
+            RenderMode::HalfBlock => "half-block",
+            RenderMode::Braille => "braille",
+            RenderMode::Ascii => "ascii",
+        };
+        let speeds: Vec<String> = self
+            .speed_presets
+            .iter()
+            .map(|s| format!("{s:.2}"))
+            .collect();
+
+        let mut out = String::new();
+        out.push_str("# termpv 配置文件 (~/.config/termpv/config.toml)\n");
+        out.push_str("# 修改后重启播放器即可生效；未列出的快捷键均保留内置默认值。\n\n");
+        out.push_str("[general]\n");
+        out.push_str(&format!("auto_next = {}\n", self.auto_next));
+        out.push_str(&format!("auto_scan_dir = {}\n", self.auto_scan_dir));
+        out.push_str(&format!("default_render_mode = \"{mode_str}\"\n"));
+        out.push_str(&format!("default_volume = {:.2}\n", self.default_volume));
+        out.push_str(&format!("speed_presets = [{}]\n\n", speeds.join(", ")));
+
+        out.push_str("[keys]\n");
+        out.push_str("# 按键自定义示例（支持参数化指令，如 \"seek +3\" / \"seek -10\" / \"volume +0.05\"）：\n");
+        out.push_str("# \"right\" = \"seek +5\"\n");
+        out.push_str("# \"left\" = \"seek -5\"\n");
+        out.push_str("# \"up\" = \"seek +60\"\n");
+        out.push_str("# \"down\" = \"seek -60\"\n");
+        out.push_str("# \"l\" = \"ab-loop\"\n");
+        out.push_str("# \"R\" = \"reset\"\n");
+        out.push_str("# \"?\" = \"help\"\n");
+
+        if self.custom_key_overrides.is_empty() {
+            // 首次生成时把核心默认绑定以注释形式列出，方便用户直接对照修改
+            for (combo, action) in &self.keymap.bindings {
+                let k = combo.format_name();
+                let a = format_action(*action);
+                out.push_str(&format!("# \"{k}\" = \"{a}\"\n"));
+            }
+        } else {
+            for (k, v) in &self.custom_key_overrides {
+                out.push_str(&format!("\"{k}\" = \"{v}\"\n"));
+            }
+        }
+        out
+    }
+
+    pub fn parse_toml(src: &str) -> Self {
+        let mut settings = Self::default();
+        let mut section = "";
+
+        for raw_line in src.lines() {
+            let line = strip_toml_comment(raw_line).trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                section = line[1..line.len() - 1].trim();
+                continue;
+            }
+            let Some((raw_k, raw_v)) = line.split_once('=') else {
+                continue;
+            };
+            let key = unquote_toml(raw_k.trim());
+            let val = raw_v.trim();
+
+            match section {
+                "" | "general" => match key.as_str() {
+                    "auto_next" => {
+                        if let Some(b) = parse_bool_val(val) {
+                            settings.auto_next = b;
+                        }
+                    }
+                    "auto_scan_dir" => {
+                        if let Some(b) = parse_bool_val(val) {
+                            settings.auto_scan_dir = b;
+                        }
+                    }
+                    "default_render_mode" => {
+                        let m = unquote_toml(val).to_ascii_lowercase();
+                        settings.default_render_mode = match m.as_str() {
+                            "kitty" => RenderMode::Kitty,
+                            "sixel" => RenderMode::Sixel,
+                            "half-block" | "halfblock" => RenderMode::HalfBlock,
+                            "braille" => RenderMode::Braille,
+                            "ascii" => RenderMode::Ascii,
+                            _ => RenderMode::Auto,
+                        };
+                    }
+                    "default_volume" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            settings.default_volume = v.clamp(0.1, 2.0);
+                        }
+                    }
+                    "speed_presets" => {
+                        let inner = val.trim().trim_start_matches('[').trim_end_matches(']');
+                        let mut list: Vec<f32> = inner
+                            .split(',')
+                            .filter_map(|s| s.trim().parse::<f32>().ok())
+                            .filter(|&v| (0.25..=4.0).contains(&v))
+                            .collect();
+                        if !list.is_empty() {
+                            list.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                            settings.speed_presets = list;
+                        }
+                    }
+                    _ => {}
+                },
+                "keys" => {
+                    let act_str = unquote_toml(val);
+                    if let (Some(combo), Some(action)) =
+                        (parse_key_combo(&key), parse_action(&act_str))
+                    {
+                        settings.keymap.set_binding(combo, action);
+                        settings.custom_key_overrides.push((key, act_str));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        settings
     }
 
     fn parse_json(src: &str) -> Self {
@@ -225,6 +374,44 @@ impl FavoritesManager {
     }
 }
 
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if ch == '#' && !in_quotes {
+            return &line[..idx];
+        }
+    }
+    line
+}
+
+fn unquote_toml(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+fn parse_bool_val(s: &str) -> Option<bool> {
+    match s.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
 fn extract_bool_field(src: &str, key: &str) -> Option<bool> {
     let pat = format!("\"{key}\"");
     let kpos = src.find(&pat)?;
@@ -294,6 +481,42 @@ mod tests {
         let parsed = AppSettings::parse_json(src);
         assert!(!parsed.auto_next);
         assert!(parsed.auto_scan_dir);
+    }
+
+    #[test]
+    fn test_settings_toml_roundtrip_and_custom_keys() {
+        let src = r#"
+[general]
+auto_next = false
+auto_scan_dir = true
+default_render_mode = "braille"
+default_volume = 0.80
+speed_presets = [0.50, 1.00, 1.50, 2.00]
+
+[keys]
+"right" = "seek +3"
+"d" = "seek +10"
+"#;
+        let parsed = AppSettings::parse_toml(src);
+        assert!(!parsed.auto_next);
+        assert!(parsed.auto_scan_dir);
+        assert_eq!(parsed.default_render_mode, RenderMode::Braille);
+        assert!((parsed.default_volume - 0.80).abs() < 1e-4);
+        assert_eq!(parsed.speed_presets, vec![0.5, 1.0, 1.5, 2.0]);
+        assert_eq!(
+            parsed.keymap.resolve(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Right,
+                crossterm::event::KeyModifiers::NONE
+            )),
+            crate::tui::event::PlayerAction::Seek(3)
+        );
+        assert_eq!(
+            parsed.keymap.resolve(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('d'),
+                crossterm::event::KeyModifiers::NONE
+            )),
+            crate::tui::event::PlayerAction::Seek(10)
+        );
     }
 
     #[test]
