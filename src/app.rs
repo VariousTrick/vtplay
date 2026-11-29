@@ -3,7 +3,7 @@ use crate::config::{Config, RenderMode};
 use crate::core::clock::{MasterClock, SyncDecision};
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, TermpvError};
-use crate::render::{Layout, RenderEngine};
+use crate::render::{buffer::RgbFrame, Layout, RenderEngine};
 use crate::tui::{
     drain_actions, AppSettings, FavoritesManager, HistoryManager, OsdState, PlayerAction,
     PlaylistEntry, PlaylistState, PlaylistTab, TerminalGuard,
@@ -27,6 +27,7 @@ pub struct App {
     last_seek_at: Option<Instant>,
     current_seek_gen: u64,
     pending_seek_snap: bool,
+    needs_paused_redraw: bool,
 }
 
 impl App {
@@ -65,6 +66,7 @@ impl App {
             last_seek_at: None,
             current_seek_gen: 0,
             pending_seek_snap: false,
+            needs_paused_redraw: false,
         }
     }
 
@@ -192,6 +194,10 @@ impl App {
         pipeline.set_target_resolution(init_w, init_h);
 
         let mut last_layout = initial_layout;
+        let mut last_target_w = init_w;
+        let mut last_target_h = init_h;
+        let mut last_raw_frame: Option<RgbFrame> = None;
+        self.needs_paused_redraw = false;
         let mut final_pts = start_opt.unwrap_or(0.0);
         let mut reached_eof = false;
 
@@ -234,7 +240,10 @@ impl App {
                         cur_video_h,
                     );
                     last_layout = nl;
+                    last_target_w = ntw;
+                    last_target_h = nth;
                     pipeline.set_target_resolution(ntw, nth);
+                    self.needs_paused_redraw = true;
                 }
 
                 if self.pending_seek_snap {
@@ -243,11 +252,24 @@ impl App {
                     {
                         if frame_gen >= self.current_seek_gen {
                             self.pending_seek_snap = false;
+                            self.needs_paused_redraw = false;
                             self.clock.seek_to(frame.pts);
                             self.osd_state.current_secs = frame.pts;
+                            last_raw_frame = Some(frame.clone());
                             self.render_engine
                                 .render_frame(&mut frame, &last_layout, out_writer)?;
                         }
+                    }
+                } else if self.needs_paused_redraw {
+                    self.needs_paused_redraw = false;
+                    if let Some(ref raw) = last_raw_frame {
+                        let mut frame_copy = if raw.width != last_target_w || raw.height != last_target_h {
+                            resize_rgb_bilinear(raw, last_target_w, last_target_h)
+                        } else {
+                            raw.clone()
+                        };
+                        self.render_engine
+                            .render_frame(&mut frame_copy, &last_layout, out_writer)?;
                     }
                 }
                 let current_pts = pipeline
@@ -293,6 +315,8 @@ impl App {
                     cur_video_h,
                 );
                 last_layout = new_layout;
+                last_target_w = new_target_w;
+                last_target_h = new_target_h;
                 pipeline.set_target_resolution(new_target_w, new_target_h);
             }
 
@@ -330,6 +354,7 @@ impl App {
                 }
 
                 self.clock.record_rendered_frame();
+                last_raw_frame = Some(frame.clone());
                 self.render_engine
                     .render_frame(&mut frame, &last_layout, out_writer)?;
 
@@ -409,6 +434,8 @@ impl App {
                                 cvh,
                             );
                             last_layout = nl;
+                            last_target_w = ntw;
+                            last_target_h = nth;
                             pipeline.set_target_resolution(ntw, nth);
                         }
                         if !self.running
@@ -439,6 +466,7 @@ impl App {
             self.clock.record_rendered_frame();
 
             // 6. 渲染视频图像、OSD 状态栏与右侧播放列表侧边栏
+            last_raw_frame = Some(frame.clone());
             self.render_engine
                 .render_frame(&mut frame, &last_layout, out_writer)?;
 
@@ -621,6 +649,7 @@ impl App {
                 PlayerAction::BackOrClose => {
                     if self.playlist.visible {
                         self.playlist.visible = false;
+                        self.needs_paused_redraw = true;
                     } else if self.osd_state.show_stats {
                         self.osd_state.show_stats = false;
                     } else if self.osd_state.active_popup.is_some() && !self.osd_state.paused {
@@ -629,6 +658,7 @@ impl App {
                 }
                 PlayerAction::TogglePlaylist => {
                     let vis = self.playlist.toggle_visible();
+                    self.needs_paused_redraw = true;
                     self.osd_state.trigger_notice(if vis {
                         "📋 播放列表已打开"
                     } else {
@@ -722,6 +752,7 @@ impl App {
                     let new_mode = self.render_engine.cycle_mode();
                     self.osd_state.mode = new_mode;
                     mode_changed = true;
+                    self.needs_paused_redraw = true;
                     log::info!("切换渲染模式至: {:?}", new_mode);
                     self.osd_state.trigger_mode(new_mode);
 
@@ -734,6 +765,7 @@ impl App {
                 }
                 PlayerAction::CycleColorFilter => {
                     let (preset, custom_hue) = self.render_engine.cycle_filter();
+                    self.needs_paused_redraw = true;
                     let hue = if preset == crate::render::filter::ColorFilterPreset::CustomHue {
                         Some(custom_hue)
                     } else {
@@ -743,6 +775,7 @@ impl App {
                 }
                 PlayerAction::AdjustFilterHue(delta) => {
                     let (preset, hue) = self.render_engine.adjust_filter_hue(delta as f32);
+                    self.needs_paused_redraw = true;
                     self.osd_state.trigger_filter(preset, Some(hue));
                 }
                 PlayerAction::ToggleOsd => {
@@ -802,5 +835,68 @@ impl App {
         }
 
         Ok(())
+    }
+}
+
+/// 暂停状态下尺寸/模式变更时的轻量双线性 RGB 缩放，确保静止帧即时适配新布局且不触发 Seek 跳帧
+fn resize_rgb_bilinear(src: &RgbFrame, dst_w: u32, dst_h: u32) -> RgbFrame {
+    let dst_w = dst_w.max(1);
+    let dst_h = dst_h.max(1);
+    if src.width == dst_w && src.height == dst_h {
+        return src.clone();
+    }
+    if src.width == 0 || src.height == 0 || src.data.len() < (src.width * src.height * 3) as usize {
+        return RgbFrame {
+            width: dst_w,
+            height: dst_h,
+            data: vec![0; (dst_w * dst_h * 3) as usize],
+            pts: src.pts,
+        };
+    }
+
+    let mut out = vec![0u8; (dst_w * dst_h * 3) as usize];
+    let sw = src.width as f32;
+    let sh = src.height as f32;
+    let dw = dst_w as f32;
+    let dh = dst_h as f32;
+    let stride = (src.width * 3) as usize;
+
+    for dy in 0..dst_h {
+        let sy = ((dy as f32 + 0.5) * sh / dh - 0.5).clamp(0.0, sh - 1.0);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(src.height as usize - 1);
+        let fy = sy - y0 as f32;
+        let w_y0 = 1.0 - fy;
+
+        for dx in 0..dst_w {
+            let sx = ((dx as f32 + 0.5) * sw / dw - 0.5).clamp(0.0, sw - 1.0);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(src.width as usize - 1);
+            let fx = sx - x0 as f32;
+            let w_x0 = 1.0 - fx;
+
+            let i00 = y0 * stride + x0 * 3;
+            let i10 = y0 * stride + x1 * 3;
+            let i01 = y1 * stride + x0 * 3;
+            let i11 = y1 * stride + x1 * 3;
+            let dst_i = ((dy * dst_w + dx) * 3) as usize;
+
+            for c in 0..3 {
+                let v00 = src.data[i00 + c] as f32;
+                let v10 = src.data[i10 + c] as f32;
+                let v01 = src.data[i01 + c] as f32;
+                let v11 = src.data[i11 + c] as f32;
+                let top = v00 * w_x0 + v10 * fx;
+                let bot = v01 * w_x0 + v11 * fx;
+                out[dst_i + c] = (top * w_y0 + bot * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    RgbFrame {
+        width: dst_w,
+        height: dst_h,
+        data: out,
+        pts: src.pts,
     }
 }
