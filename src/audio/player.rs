@@ -2,14 +2,16 @@
 use crate::audio::wsola::WsolaProcessor;
 use crate::error::{Result, TermpvError};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::Stream;
+use cpal::{Device, Stream, StreamConfig};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// 音频硬件播放控制器
 pub struct AudioPlayer {
-    stream: Stream,
+    device: Device,
+    stream_config: StreamConfig,
+    stream: Mutex<Option<Stream>>,
     device_name: String,
     sample_rate: u32,
     channels: u16,
@@ -17,6 +19,7 @@ pub struct AudioPlayer {
     history_buffer: Arc<Mutex<VecDeque<f32>>>,
     played_samples: Arc<AtomicU64>,
     base_pts_us: Arc<AtomicU64>,
+    hw_latency_us: Arc<AtomicU64>,
     volume_bits: Arc<AtomicU32>,
     speed_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
@@ -71,6 +74,7 @@ impl AudioPlayer {
             Arc::new(Mutex::new(VecDeque::with_capacity(48000 * 4)));
         let played_samples = Arc::new(AtomicU64::new(0));
         let base_pts_us = Arc::new(AtomicU64::new(0));
+        let hw_latency_us = Arc::new(AtomicU64::new(0));
         let volume_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let speed_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let muted = Arc::new(AtomicBool::new(false));
@@ -79,46 +83,28 @@ impl AudioPlayer {
         let last_callback = Arc::new(Mutex::new(None));
         let wsola = Arc::new(Mutex::new(WsolaProcessor::new(sample_rate, channels)));
 
-        let buf_clone = Arc::clone(&buffer);
-        let hist_clone = Arc::clone(&history_buffer);
-        let played_clone = Arc::clone(&played_samples);
-        let vol_clone = Arc::clone(&volume_bits);
-        let speed_clone = Arc::clone(&speed_bits);
-        let mute_clone = Arc::clone(&muted);
-        let paused_clone = Arc::clone(&paused);
-        let cb_clone = Arc::clone(&last_callback);
-        let wsola_clone = Arc::clone(&wsola);
-
-        // 创建音频硬件拉流回调（高优先级异步流填充，不阻塞视频时钟）
-        let stream = device
-            .build_output_stream(
-                stream_config,
-                move |data: &mut [f32], _| {
-                    Self::audio_callback(
-                        data,
-                        &buf_clone,
-                        &hist_clone,
-                        sample_rate,
-                        channels,
-                        &played_clone,
-                        &vol_clone,
-                        &speed_clone,
-                        &mute_clone,
-                        &paused_clone,
-                        &cb_clone,
-                        &wsola_clone,
-                    );
-                },
-                move |err| {
-                    log::warn!("音频输出设备流异常: {err}");
-                },
-                None,
-            )
-            .map_err(|e| TermpvError::AudioError(format!("构建音频输出流失败: {e}")))?;
+        let stream = Self::build_stream(
+            &device,
+            &stream_config,
+            sample_rate,
+            channels,
+            &buffer,
+            &history_buffer,
+            &played_samples,
+            &hw_latency_us,
+            &volume_bits,
+            &speed_bits,
+            &muted,
+            &paused,
+            &last_callback,
+            &wsola,
+        )?;
 
         // 对齐 MPV：初始保持流封堵（corked / paused），等到解码器预卷填充了首批有效数据后再播放，杜绝底层灌入静音导致延时出声
         Ok(Self {
-            stream,
+            device,
+            stream_config,
+            stream: Mutex::new(Some(stream)),
             device_name,
             sample_rate,
             channels,
@@ -126,6 +112,7 @@ impl AudioPlayer {
             history_buffer,
             played_samples,
             base_pts_us,
+            hw_latency_us,
             volume_bits,
             speed_bits,
             muted,
@@ -228,13 +215,74 @@ impl AudioPlayer {
         self.channels
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_stream(
+        device: &Device,
+        stream_config: &StreamConfig,
+        sample_rate: u32,
+        channels: u16,
+        buffer: &Arc<Mutex<VecDeque<f32>>>,
+        history_buffer: &Arc<Mutex<VecDeque<f32>>>,
+        played_samples: &Arc<AtomicU64>,
+        hw_latency_us: &Arc<AtomicU64>,
+        volume_bits: &Arc<AtomicU32>,
+        speed_bits: &Arc<AtomicU32>,
+        muted: &Arc<AtomicBool>,
+        paused: &Arc<AtomicBool>,
+        last_callback: &Arc<Mutex<Option<(std::time::Instant, u64)>>>,
+        wsola: &Arc<Mutex<WsolaProcessor>>,
+    ) -> Result<Stream> {
+        let buf_clone = Arc::clone(buffer);
+        let hist_clone = Arc::clone(history_buffer);
+        let played_clone = Arc::clone(played_samples);
+        let hw_lat_clone = Arc::clone(hw_latency_us);
+        let vol_clone = Arc::clone(volume_bits);
+        let speed_clone = Arc::clone(speed_bits);
+        let mute_clone = Arc::clone(muted);
+        let paused_clone = Arc::clone(paused);
+        let cb_clone = Arc::clone(last_callback);
+        let wsola_clone = Arc::clone(wsola);
+
+        device
+            .build_output_stream(
+                stream_config.clone(),
+                move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    let ts = info.timestamp();
+                    let lat = ts.playback.duration_since(ts.callback);
+                    hw_lat_clone.store(lat.as_micros().min(1_000_000) as u64, Ordering::Relaxed);
+                    Self::audio_callback(
+                        data,
+                        &buf_clone,
+                        &hist_clone,
+                        sample_rate,
+                        channels,
+                        &played_clone,
+                        &vol_clone,
+                        &speed_clone,
+                        &mute_clone,
+                        &paused_clone,
+                        &cb_clone,
+                        &wsola_clone,
+                    );
+                },
+                move |err| {
+                    log::warn!("音频输出设备流异常: {err}");
+                },
+                None,
+            )
+            .map_err(|e| TermpvError::AudioError(format!("构建音频输出流失败: {e}")))
+    }
+
     /// 启动声卡底层拉流播放（对齐 MPV 的 Uncork）
     pub fn start(&self) -> Result<()> {
         if !self.started.swap(true, Ordering::SeqCst) {
-            self.stream
-                .play()
-                .map_err(|e| TermpvError::AudioError(format!("启动音频播放失败: {e}")))?;
-            log::info!("音频硬件流已正式触发播放 (Uncork)");
+            if let Ok(guard) = self.stream.lock() {
+                if let Some(s) = guard.as_ref() {
+                    s.play()
+                        .map_err(|e| TermpvError::AudioError(format!("启动音频播放失败: {e}")))?;
+                    log::info!("音频硬件流已正式触发播放 (Uncork)");
+                }
+            }
         }
         Ok(())
     }
@@ -251,7 +299,10 @@ impl AudioPlayer {
         // 当缓冲了至少 150ms 的音频数据（例如 48000 * 2 * 0.150 = 14400 采样，对齐 MPV 的 soft-buffer）时，
         // 立即启动声卡硬件流，确保底层拉流首包 100% 命中真实音频，杜绝欠载（Underrun）引发蓝牙耳机停顿
         let min_start_samples = (self.sample_rate as usize * self.channels as usize * 150) / 1000;
-        if count >= min_start_samples && !self.started.load(Ordering::Relaxed) {
+        if count >= min_start_samples
+            && !self.started.load(Ordering::Relaxed)
+            && !self.paused.load(Ordering::Relaxed)
+        {
             let _ = self.start();
         }
     }
@@ -288,7 +339,9 @@ impl AudioPlayer {
             0.0
         };
 
-        (base_us as f64 / 1_000_000.0) + secs_played + interp
+        let hw_lat_secs = self.hw_latency_us.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+        let raw = (base_us as f64 / 1_000_000.0) + secs_played + interp;
+        (raw - hw_lat_secs).max(0.0)
     }
 
     /// 获取当前环形缓冲已堆积的音频时长（秒，用于流控）
@@ -311,6 +364,7 @@ impl AudioPlayer {
     }
 
     /// 检测目标时间是否在音频双向内存缓冲区间内（不修改状态）
+    #[allow(dead_code)]
     pub fn can_skip_to(&self, target_secs: f64) -> bool {
         let current = self.current_pts();
         let rate_chan = self.sample_rate as f64 * self.channels as f64;
@@ -329,6 +383,7 @@ impl AudioPlayer {
     }
 
     /// 内存缓存内双向跳跃（支持前向快进与后向快退，带 3ms 柔和淡入，消除波形硬切爆音）
+    #[allow(dead_code)]
     pub fn skip_to(&self, target_secs: f64) -> bool {
         let current = self.current_pts();
         let rate_chan = self.sample_rate as f64 * self.channels as f64;
@@ -423,22 +478,51 @@ impl AudioPlayer {
         }
     }
 
-    /// 执行 Seek 时重置音频缓冲并更新基准时间戳
-    pub fn seek_to(&self, target_secs: f64) {
-        if let Ok(mut guard) = self.buffer.lock() {
-            guard.clear();
-        }
-        if let Ok(mut hist) = self.history_buffer.lock() {
-            hist.clear();
-        }
-        self.played_samples.store(0, Ordering::Relaxed);
-        let us = (target_secs.max(0.0) * 1_000_000.0) as u64;
+    /// 仅更新基准播放时间戳（用于 Seek 后首个音频帧解码完成时对齐真实 PTS，不重复销毁重建硬件流）
+    pub fn set_base_pts(&self, pts_secs: f64) {
+        let us = (pts_secs.max(0.0) * 1_000_000.0) as u64;
         self.base_pts_us.store(us, Ordering::Relaxed);
-        if let Ok(mut cb) = self.last_callback.lock() {
-            *cb = None;
-        }
-        if let Ok(mut w) = self.wsola.lock() {
-            w.reset();
+    }
+
+    /// 执行 Seek 时销毁旧音频流并重建全新 Cork 态流，100% 冲刷 PulseAudio 内部残留缓冲
+    pub fn seek_to(&self, target_secs: f64) {
+        self.started.store(false, Ordering::SeqCst);
+        if let Ok(mut s_guard) = self.stream.lock() {
+            *s_guard = None;
+            if let Ok(mut guard) = self.buffer.lock() {
+                guard.clear();
+            }
+            if let Ok(mut hist) = self.history_buffer.lock() {
+                hist.clear();
+            }
+            self.played_samples.store(0, Ordering::Relaxed);
+            self.hw_latency_us.store(0, Ordering::Relaxed);
+            let us = (target_secs.max(0.0) * 1_000_000.0) as u64;
+            self.base_pts_us.store(us, Ordering::Relaxed);
+            if let Ok(mut cb) = self.last_callback.lock() {
+                *cb = None;
+            }
+            if let Ok(mut w) = self.wsola.lock() {
+                w.reset();
+            }
+            if let Ok(new_stream) = Self::build_stream(
+                &self.device,
+                &self.stream_config,
+                self.sample_rate,
+                self.channels,
+                &self.buffer,
+                &self.history_buffer,
+                &self.played_samples,
+                &self.hw_latency_us,
+                &self.volume_bits,
+                &self.speed_bits,
+                &self.muted,
+                &self.paused,
+                &self.last_callback,
+                &self.wsola,
+            ) {
+                *s_guard = Some(new_stream);
+            }
         }
     }
 
@@ -474,9 +558,18 @@ impl AudioPlayer {
     pub fn set_paused(&self, is_paused: bool) {
         self.paused.store(is_paused, Ordering::Relaxed);
         if is_paused {
-            let _ = self.stream.pause();
-        } else if self.started.load(Ordering::Relaxed) {
-            let _ = self.stream.play();
+            if let Ok(guard) = self.stream.lock() {
+                if let Some(s) = guard.as_ref() {
+                    let _ = s.pause();
+                }
+            }
+        } else {
+            let _ = self.start();
+            if let Ok(guard) = self.stream.lock() {
+                if let Some(s) = guard.as_ref() {
+                    let _ = s.play();
+                }
+            }
         }
     }
 }

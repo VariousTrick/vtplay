@@ -531,7 +531,8 @@ impl OsdState {
 
         let left_text = format!(" {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {C_TEXT_DIM}({pct}%){C_RESET} ");
         let right_text = format!(
-            " {C_PURPLE}{mode_desc}{C_RESET} {C_TEXT_DIM}│{C_RESET} {C_TEXT_MUTED}S/W{C_RESET}{filter_str}{speed_str} {C_TEXT_DIM}│{C_RESET} {vol_str} "
+            " {C_GREEN}{:.1} FPS{C_RESET} {C_TEXT_DIM}│{C_RESET} {C_PURPLE}{mode_desc}{C_RESET} {C_TEXT_DIM}│{C_RESET} {C_TEXT_MUTED}S/W{C_RESET}{filter_str}{speed_str} {C_TEXT_DIM}│{C_RESET} {vol_str} ",
+            self.fps
         );
         let needed_len = visible_len(&left_text) + visible_len(&right_text) + 2;
 

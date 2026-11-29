@@ -4,6 +4,20 @@
 
 ---
 
+## [0.3.7] - 2026-11-30
+
+### 🔊 模块化音视频管线重构 + Kitty POSIX 共享内存零拷贝传输
+- **拆分视频与音频管线，参照 MPV 架构重写独立音频工作线程**：
+  - **独立视频解码管线（`src/core/video_pipeline.rs`）**：抽离视频 150MB 压缩包后向缓存、`FastForward` 关键帧跳转与 `frame_queue` 生产逻辑；修复 `earliest_cache_pts` 仅追踪缓存中“最早可解码关键帧”的 PTS，并优化缓存内向后跳转的关键帧选择策略，避免原地踏步；
+  - **独立音频按需解码管线（`src/core/audio_pipeline.rs`）**：参照 MPV `ad` + `ao` 模型，统一维护 30MB 压缩音频回看历史与 ~1.5s 解码 PCM 水位，通过 `AudioDecoder::decode_packet_with_pts` 提取解码帧真实 `AudioFrame::pts()` 并结合 `AudioPlayer::set_base_pts` 精准校准时钟，消除每次 Seek 双重建流导致的音画错位；
+  - **音频输出与重采样细节加固**：`AudioDecoder::flush()` 同步重置 `SwrContext`；`AudioPlayer` 基于 `cpal::OutputCallbackInfo::timestamp()` 实时补偿硬件延迟 `hw_latency_us`（含蓝牙设备）；`src/app.rs` 在音频跳转异常时安全回退 `MasterClock`；
+  - **精准向后关键帧重寻址（`src/core/demuxer.rs`）**：`Demuxer::seek` 优先使用 `video_stream_index` 配合 `av_seek_frame(..., AVSEEK_FLAG_BACKWARD)` 对齐视频流关键帧，解决跨缓存向后跳转落到音频包导致回跳弹回的问题。
+- **Kitty POSIX 共享内存零拷贝传输（`t=s`）**：
+  - 在 `src/render/kitty.rs`、`src/render/mod.rs` 与 `src/app.rs` 新增启动期 `a=q` 能力探测与 POSIX `shm_open` 共享内存传输通道，支持时免去 Base64 编码开销，不支持时自动无缝回退 Base64。
+- **OSD 状态栏修复**：恢复 `Tab` 底部状态栏中的 `FPS` 实时显示（`src/tui/osd.rs`）。
+
+---
+
 ## [0.3.6] - 2026-11-25
 
 ### ⚡ 双向缓存 `hr-seek=no` 关键帧秒跳 + 3D LUT 实时色彩风格引擎

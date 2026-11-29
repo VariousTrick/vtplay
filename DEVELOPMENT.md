@@ -60,10 +60,14 @@ while event::poll(Duration::ZERO)? {
 - 在 **HalfBlock** 模式下，1个字符格容纳上下2个像素，这使得“1个字符宽”在物理尺寸上恰好与“2个半块高”近似等长（长宽比接近 1:1）。
 - `calculate_target_resolution` 利用该物理特性，以原视频比例 $\text{Aspect} = \frac{W_{src}}{H_{src}}$ 拟合字符网格，并在 `HalfBlockRenderer` 中自动计算上下左右留白（黑边），彻底消除了人物被压扁或画面满屏大块的伪影。
 
-### 4. 双向内存缓存、`hr-seek=no` 关键帧瞬跳与 3D LUT 色彩滤镜
-- **双向缓存与关键帧秒跳（`src/core/pipeline.rs`、`src/audio/player.rs`）**：
-  - 解复用器保持 `demux_epoch` 不断流，视频解码 Worker 维护 150MB `history_packets`，声卡维护 60 秒 PCM `history_buffer`，实现前后双向免网络重连跳转；
-  - 缓存命中 Seek 时直接对齐目标附近关键帧（I 帧）并由声卡 `skip_to(snap_pts)` 同步对齐（附带 3ms 线性微淡入），避开整段 GOP 软解预卷耗时。
+### 4. 双向内存缓存、音视频管线解耦与 Kitty 零拷贝传输
+- **三线程解耦管线（`src/core/pipeline.rs`、`video_pipeline.rs`、`audio_pipeline.rs`）**：
+  - `pipeline.rs` 仅负责 `Demuxer` 解复用分发与协调；
+  - `video_pipeline.rs` 维护 150MB 视频压缩包后向缓存并追踪最早可解码关键帧 `earliest_cache_pts`，缓存命中时按 `hr-seek=no` 瞬跳关键帧并向音频线程发送 `SnapTo`；
+  - `audio_pipeline.rs` 维护 30MB 音频压缩包历史与 ~1.5s 解码 PCM 水位，通过 `AudioFrame::pts()` + `AudioPlayer::set_base_pts` 单次重建流对齐时钟，`AudioPlayer` 结合 `hw_latency_us` 实时补偿硬件/蓝牙输出延迟；
+  - `demuxer.rs` 在跨缓存 Seek 时按 `video_stream_index` + `AVSEEK_FLAG_BACKWARD` 直接寻址视频关键帧。
+- **Kitty 共享内存零拷贝（`src/render/kitty.rs`）**：
+  - 启动时通过 `a=q` 探测终端 `t=s` 支持情况，支持时使用 POSIX `shm_open` 零拷贝传输帧数据，否则回退 Base64。
 - **3D LUT 定点三线性插值滤镜（`src/render/filter.rs`）**：
   - 切换风格时在 CPU 上预计算 `33×33×33` 查找表（~108KB），逐帧对 `RgbFrame` 原地执行定点整数三线性插值（消除 64 级直查带来的色阶断层），所有渲染后端（Kitty / HalfBlock / ASCII）统一共享。
 

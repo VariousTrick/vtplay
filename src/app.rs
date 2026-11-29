@@ -125,6 +125,7 @@ impl App {
         // 激活终端接管保护（整个多集播放会话期间仅接管一次，切换视频不闪屏）
         let _guard = TerminalGuard::new()?;
         let mut out_writer = BufWriter::with_capacity(8 * 1024 * 1024, stdout());
+        let _ = self.render_engine.probe_kitty_shm(&mut out_writer);
         let mut last_result = (0.0, 0.0);
 
         while self.running {
@@ -262,11 +263,6 @@ impl App {
         self.needs_paused_redraw = false;
         let mut final_pts = start_opt.unwrap_or(0.0);
         let mut reached_eof = false;
-
-        let mut diag_frames = 0u64;
-        let mut diag_last_wall = Instant::now();
-        let mut diag_last_audio: Option<f64> = None;
-        let mut diag_last_video: Option<f64> = None;
 
         while self.running && self.pending_switch.is_none() {
             // 1. 处理用户键盘事件
@@ -418,16 +414,6 @@ impl App {
                 self.pending_seek_snap = false;
                 self.clock.seek_to(frame.pts);
                 self.osd_state.current_secs = frame.pts;
-                if log::log_enabled!(log::Level::Debug) {
-                    log::debug!(
-                        "[DIAG-SNAP] frame_pts={:.3}s audio_pts={:?}",
-                        frame.pts,
-                        pipeline.current_audio_pts()
-                    );
-                    diag_last_wall = Instant::now();
-                    diag_last_audio = pipeline.current_audio_pts();
-                    diag_last_video = Some(frame.pts);
-                }
 
                 self.clock.record_rendered_frame();
                 last_raw_frame = Some(frame.clone());
@@ -457,36 +443,6 @@ impl App {
             // 5. 帧调度：优先以硬件音频时钟为基准，无音频时回退至 CPU 绝对单调时钟
             let audio_pts = pipeline.current_audio_pts();
             let decision = self.schedule_frame_pts(frame.pts, audio_pts);
-
-            if log::log_enabled!(log::Level::Debug) {
-                diag_frames += 1;
-                let diff_ms = audio_pts.map(|a| (frame.pts - a) * 1000.0).unwrap_or(0.0);
-                let is_anomaly = matches!(decision, SyncDecision::Drop) || diff_ms.abs() > 150.0;
-                if diag_frames % 30 == 0 || (is_anomaly && diag_last_wall.elapsed() >= Duration::from_millis(200)) {
-                    let wall_dt = diag_last_wall.elapsed().as_secs_f64().max(1e-6);
-                    let a_rate = match (audio_pts, diag_last_audio) {
-                        (Some(now), Some(prev)) => (now - prev) / wall_dt,
-                        _ => 0.0,
-                    };
-                    let v_rate = match diag_last_video {
-                        Some(prev) => (frame.pts - prev) / wall_dt,
-                        None => 0.0,
-                    };
-                    log::debug!(
-                        "[DIAG] frame={:.3}s audio={:?} diff={:+.1}ms dec={:?} fps={:.1} a_rate={:.3}x v_rate={:.3}x",
-                        frame.pts,
-                        audio_pts.map(|a| format!("{:.3}s", a)),
-                        diff_ms,
-                        decision,
-                        self.clock.fps(),
-                        a_rate,
-                        v_rate
-                    );
-                    diag_last_wall = Instant::now();
-                    diag_last_audio = audio_pts;
-                    diag_last_video = Some(frame.pts);
-                }
-            }
 
             match decision {
                 SyncDecision::Drop => {
@@ -712,9 +668,9 @@ impl App {
     fn schedule_frame_pts(&mut self, frame_pts: f64, audio_pts: Option<f64>) -> SyncDecision {
         if let Some(a_pts) = audio_pts {
             let diff = frame_pts - a_pts;
-            // 极端异常保护（如刚 Seek 尚未对齐或流时间戳跳变超过 3 秒），直接渲染让主时钟对齐
+            // 音画相差超过 3 秒时回退到 CPU 单调时钟按正常倍速稳步调度，绝不无限制狂飙
             if diff.abs() > 3.0 {
-                return SyncDecision::Render;
+                return self.clock.evaluate_frame(frame_pts);
             }
             // 画面落后音频超过 50ms：丢帧追赶音频
             if diff < -0.050 {

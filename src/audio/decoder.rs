@@ -11,6 +11,7 @@ use ffmpeg_next::Packet;
 pub struct AudioDecoder {
     decoder: ffmpeg_next::decoder::Audio,
     resampler: Option<Resampler>,
+    time_base: f64,
     target_sample_rate: u32,
     target_channels: u16,
 }
@@ -29,34 +30,49 @@ impl AudioDecoder {
             .audio()
             .map_err(|e| TermpvError::AudioError(format!("打开音频解码器失败: {e}")))?;
 
+        let time_base = f64::from(stream.time_base());
+
         Ok(Self {
             decoder,
             resampler: None,
+            time_base,
             target_sample_rate,
             target_channels,
         })
     }
 
-    /// 解码数据包并重采样为标准立体声 F32 PCM 浮点采样数组
-    pub fn decode_packet(&mut self, packet: &Packet) -> Result<Vec<f32>> {
+    /// 解码数据包并同时返回首个解码 AudioFrame 的真实 PTS（秒）与立体声 F32 PCM 采样
+    pub fn decode_packet_with_pts(&mut self, packet: &Packet) -> Result<(Option<f64>, Vec<f32>)> {
         self.decoder
             .send_packet(packet)
             .map_err(|e| TermpvError::AudioError(format!("发送音频数据包失败: {e}")))?;
 
+        let mut first_pts: Option<f64> = None;
         let mut samples = Vec::new();
         let mut decoded = AudioFrame::empty();
 
         while self.decoder.receive_frame(&mut decoded).is_ok() {
+            if first_pts.is_none() {
+                first_pts = decoded.pts().map(|p| (p as f64) * self.time_base);
+            }
             let resampled = self.resample_frame(&decoded)?;
             samples.extend(resampled);
         }
 
+        Ok((first_pts, samples))
+    }
+
+    /// 解码数据包并重采样为标准立体声 F32 PCM 浮点采样数组
+    #[allow(dead_code)]
+    pub fn decode_packet(&mut self, packet: &Packet) -> Result<Vec<f32>> {
+        let (_, samples) = self.decode_packet_with_pts(packet)?;
         Ok(samples)
     }
 
-    /// 刷新音频解码器状态（在 Seek 时重置解码器内部缓冲，杜绝 send_eof 毒化）
+    /// 刷新音频解码器与重采样器状态（在 Seek 时重置内部缓冲，杜绝残留采样与 send_eof 毒化）
     pub fn flush(&mut self) {
         self.decoder.flush();
+        self.resampler = None;
     }
 
     /// 将任意格式（如 AAC/MP3 各种采样率）重采样为目标格式

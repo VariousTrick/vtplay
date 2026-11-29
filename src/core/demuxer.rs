@@ -122,9 +122,28 @@ impl Demuxer {
         Some((kind, packet))
     }
 
-    /// 跳转至指定播放时间点（秒）
+    /// 跳转至指定播放时间点（秒）：优先按视频流索引 + AVSEEK_FLAG_BACKWARD 精准落到目标之前最近关键帧，
+    /// 避免默认 stream_index=-1 落到音频包上导致视频丢帧跳到下一个关键帧
     pub fn seek(&mut self, target_secs: f64) -> Result<()> {
-        let target_ts = (target_secs * (ffmpeg_next::ffi::AV_TIME_BASE as f64)) as i64;
+        if let Some(v_idx) = self.video_stream_index {
+            let v_tb = self.video_time_base();
+            if v_tb > 0.0 {
+                let target_v_ts = (target_secs.max(0.0) / v_tb).round() as i64;
+                let ret = unsafe {
+                    ffmpeg_next::ffi::av_seek_frame(
+                        self.input_ctx.as_mut_ptr(),
+                        v_idx as i32,
+                        target_v_ts,
+                        ffmpeg_next::ffi::AVSEEK_FLAG_BACKWARD,
+                    )
+                };
+                if ret >= 0 {
+                    return Ok(());
+                }
+            }
+        }
+
+        let target_ts = (target_secs.max(0.0) * (ffmpeg_next::ffi::AV_TIME_BASE as f64)) as i64;
         self.input_ctx
             .seek(target_ts, ..target_ts)
             .map_err(|e| TermpvError::DemuxFailed(format!("跳转进度失败: {e}")))?;

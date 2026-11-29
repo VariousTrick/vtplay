@@ -1,0 +1,326 @@
+// 独立视频解码与关键帧内存缓存跳转管线（150MB 后向包缓存 + hr-seek=no 关键帧瞬跳）
+use crate::core::audio_pipeline::AudioCmd;
+use crate::core::decoder::VideoDecoder;
+use crate::render::buffer::RgbFrame;
+use ffmpeg_next::Packet;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+
+/// 视频工作线程控制指令
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum VideoCmd {
+    Seek(f64, u64),
+    FastForward(f64, u64, f64),
+    SetResolution(u32, u32),
+    Stop,
+}
+
+/// 视频解码与色彩转换工作循环（高优先级并行解码器）
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_video_worker(
+    mut decoder: VideoDecoder,
+    packet_rx: Receiver<(u64, Option<Packet>)>,
+    cmd_rx: Receiver<VideoCmd>,
+    audio_cmd_tx: Sender<AudioCmd>,
+    frame_queue: Arc<(Mutex<VecDeque<(u64, RgbFrame)>>, Condvar)>,
+    target_res: Arc<Mutex<(u32, u32)>>,
+    buffered_bytes: Arc<AtomicUsize>,
+    earliest_cache_pts: Arc<AtomicU64>,
+    running: Arc<AtomicBool>,
+) {
+    let mut current_render_gen = 0u64;
+    let mut current_demux_epoch = 0u64;
+    let mut fast_forward_target: Option<f64> = None;
+    let mut need_audio_snap = true;
+    let time_base = decoder.time_base();
+
+    let mut history_packets: VecDeque<(f64, bool, Packet)> = VecDeque::new();
+    let mut history_bytes: usize = 0;
+    let max_history_bytes: usize = 150 * 1024 * 1024; // 150MB 后向环形缓存
+    let mut staging_packets: VecDeque<(u64, Option<Packet>)> = VecDeque::new();
+    earliest_cache_pts.store(f64::INFINITY.to_bits(), Ordering::Relaxed);
+
+    while running.load(Ordering::Relaxed) {
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                VideoCmd::Seek(pts, generation) => {
+                    let _ = pts;
+                    current_render_gen = generation;
+                    current_demux_epoch = generation;
+                    fast_forward_target = None;
+                    need_audio_snap = true;
+                    decoder.flush();
+                    history_packets.clear();
+                    history_bytes = 0;
+                    staging_packets.clear();
+                    // 尚未收到新段落首个关键帧前，标记为 INFINITY，避免误判命中回看缓存
+                    earliest_cache_pts.store(f64::INFINITY.to_bits(), Ordering::Relaxed);
+                    while packet_rx.try_recv().is_ok() {}
+                    let (lock, cvar) = &*frame_queue;
+                    let mut q = lock.lock().unwrap();
+                    q.clear();
+                    cvar.notify_all();
+                }
+                VideoCmd::FastForward(target, generation, current_pts) => {
+                    current_render_gen = generation;
+                    decoder.flush();
+                    {
+                        let (lock, cvar) = &*frame_queue;
+                        let mut q = lock.lock().unwrap();
+                        q.clear();
+                        cvar.notify_all();
+                    }
+
+                    while let Ok(item) = packet_rx.try_recv() {
+                        staging_packets.push_back(item);
+                    }
+
+                    let mut all_packets: VecDeque<(f64, bool, Packet)> = VecDeque::new();
+                    for item in history_packets.drain(..) {
+                        all_packets.push_back(item);
+                    }
+                    history_bytes = 0;
+
+                    for (pkt_epoch, pkt_opt) in staging_packets.drain(..) {
+                        if pkt_epoch >= current_demux_epoch {
+                            if let Some(pkt) = pkt_opt {
+                                let pts_secs = pkt
+                                    .pts()
+                                    .or_else(|| pkt.dts())
+                                    .map(|p| (p as f64) * time_base)
+                                    .unwrap_or(0.0);
+                                let is_key = pkt.is_key();
+                                all_packets.push_back((pts_secs, is_key, pkt));
+                            }
+                        }
+                    }
+
+                    let mut best_before: Option<(usize, f64)> = None;
+                    let mut best_after: Option<(usize, f64)> = None;
+                    for (idx, (pts, is_key, _pkt)) in all_packets.iter().enumerate() {
+                        if !*is_key {
+                            continue;
+                        }
+                        if *pts <= target {
+                            best_before = Some((idx, *pts));
+                        } else {
+                            best_after = Some((idx, *pts));
+                            break;
+                        }
+                    }
+
+                    let key_idx = if target > current_pts {
+                        match (best_before, best_after) {
+                            (Some((bi, bp)), Some((ai, ap))) => {
+                                if bp > current_pts + 0.3 && (target - bp) <= (ap - target) {
+                                    bi
+                                } else {
+                                    ai
+                                }
+                            }
+                            (Some((bi, _)), None) => bi,
+                            (None, Some((ai, _))) => ai,
+                            (None, None) => 0,
+                        }
+                    } else {
+                        match (best_before, best_after) {
+                            (Some((bi, _bp)), Some((ai, ap))) => {
+                                // 向后跳转时，只有当 best_after 明显早于当前位置（>=1s）且更靠近 target 时才选它；
+                                // 否则优先跳到 best_before，避免卡在当前 GOP 关键帧原地踏步
+                                if ap < current_pts - 1.0 && (ap - target) < (target - _bp) {
+                                    ai
+                                } else {
+                                    bi
+                                }
+                            }
+                            (Some((bi, _)), None) => bi,
+                            (None, Some((ai, _))) => ai,
+                            (None, None) => 0,
+                        }
+                    };
+
+                    for _ in 0..key_idx {
+                        if let Some((p, is_key, pkt)) = all_packets.pop_front() {
+                            let sz = pkt.size();
+                            let _ = buffered_bytes.try_update(
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                                |b| Some(b.saturating_sub(sz)),
+                            );
+                            history_bytes += sz;
+                            history_packets.push_back((p, is_key, pkt));
+                        }
+                    }
+
+                    let (target_w, target_h) = *target_res.lock().unwrap();
+                    let mut reached = false;
+
+                    while let Some((pts, is_key, pkt)) = all_packets.pop_front() {
+                        let sz = pkt.size();
+                        let _ = buffered_bytes.try_update(
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                            |b| Some(b.saturating_sub(sz)),
+                        );
+
+                        if target_w > 0 && target_h > 0 {
+                            if let Ok(frames) = decoder.decode_packet(&pkt, target_w, target_h) {
+                                if !frames.is_empty() {
+                                    let snap_pts = frames[0].pts;
+                                    let _ = audio_cmd_tx
+                                        .send(AudioCmd::SnapTo(snap_pts, current_render_gen));
+                                    for frame in frames {
+                                        reached = true;
+                                        let (lock, cvar) = &*frame_queue;
+                                        let mut q = lock.lock().unwrap();
+                                        q.push_back((current_render_gen, frame));
+                                        cvar.notify_all();
+                                    }
+                                    history_bytes += sz;
+                                    history_packets.push_back((pts, is_key, pkt));
+                                    break;
+                                }
+                            }
+                        }
+                        history_bytes += sz;
+                        history_packets.push_back((pts, is_key, pkt));
+                    }
+
+                    for (_pts, _is_key, pkt) in all_packets {
+                        staging_packets.push_back((current_demux_epoch, Some(pkt)));
+                    }
+
+                    while history_bytes > max_history_bytes && history_packets.len() > 10 {
+                        if let Some((_, _, old_pkt)) = history_packets.pop_front() {
+                            history_bytes = history_bytes.saturating_sub(old_pkt.size());
+                        }
+                    }
+                    update_earliest_key_pts(&history_packets, &earliest_cache_pts);
+
+                    if !reached {
+                        fast_forward_target = Some(target);
+                        need_audio_snap = true;
+                    } else {
+                        fast_forward_target = None;
+                        need_audio_snap = false;
+                    }
+                }
+                VideoCmd::SetResolution(w, h) => {
+                    let (lock, cvar) = &*frame_queue;
+                    let mut q = lock.lock().unwrap();
+                    q.clear();
+                    cvar.notify_all();
+                    let _ = (w, h);
+                }
+                VideoCmd::Stop => {
+                    running.store(false, Ordering::Relaxed);
+                    return;
+                }
+            }
+        }
+
+        let (target_w, target_h) = *target_res.lock().unwrap();
+        if target_w == 0 || target_h == 0 {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+
+        let (pkt_gen, packet_opt) = if let Some(item) = staging_packets.pop_front() {
+            item
+        } else {
+            match packet_rx.recv_timeout(Duration::from_millis(15)) {
+                Ok(item) => item,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        };
+
+        if let Some(packet) = &packet_opt {
+            let size = packet.size();
+            let _ = buffered_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
+                Some(b.saturating_sub(size))
+            });
+            let pts_secs = packet
+                .pts()
+                .or_else(|| packet.dts())
+                .map(|p| (p as f64) * time_base)
+                .unwrap_or(0.0);
+            let is_key = packet.is_key();
+            history_bytes += size;
+            history_packets.push_back((pts_secs, is_key, packet.clone()));
+
+            while history_bytes > max_history_bytes && history_packets.len() > 10 {
+                if let Some((_, _, old_pkt)) = history_packets.pop_front() {
+                    history_bytes = history_bytes.saturating_sub(old_pkt.size());
+                }
+            }
+            update_earliest_key_pts(&history_packets, &earliest_cache_pts);
+        }
+
+        if pkt_gen < current_demux_epoch {
+            continue;
+        }
+
+        let frames = match packet_opt {
+            Some(packet) => {
+                if let Some(target) = fast_forward_target {
+                    decoder
+                        .decode_packet_from_pts(&packet, target, target_w, target_h)
+                        .unwrap_or_default()
+                } else {
+                    decoder
+                        .decode_packet(&packet, target_w, target_h)
+                        .unwrap_or_default()
+                }
+            }
+            None => {
+                decoder.flush();
+                Vec::new()
+            }
+        };
+
+        for frame in frames {
+            if fast_forward_target.is_some() {
+                fast_forward_target = None;
+            }
+            if need_audio_snap {
+                need_audio_snap = false;
+                let _ = audio_cmd_tx.send(AudioCmd::SnapTo(frame.pts, current_render_gen));
+            }
+
+            let (lock, cvar) = &*frame_queue;
+            let mut q = lock.lock().unwrap();
+            while q.len() >= 16 && running.load(Ordering::Relaxed) {
+                match cvar.wait_timeout(q, Duration::from_millis(15)) {
+                    Ok((guard, _)) => q = guard,
+                    Err(poisoned) => {
+                        q = poisoned.into_inner().0;
+                        break;
+                    }
+                }
+                if !running.load(Ordering::Relaxed) {
+                    return;
+                }
+            }
+            q.push_back((current_render_gen, frame));
+            cvar.notify_all();
+        }
+    }
+}
+
+/// 仅记录后向缓存中“最早可解码关键帧”的 PTS；若暂无关键帧则记为 INFINITY
+fn update_earliest_key_pts(
+    history_packets: &VecDeque<(f64, bool, Packet)>,
+    earliest_cache_pts: &AtomicU64,
+) {
+    let earliest_key = history_packets
+        .iter()
+        .find(|(_, is_key, _)| *is_key)
+        .map(|(pts, _, _)| *pts)
+        .unwrap_or(f64::INFINITY);
+    earliest_cache_pts.store(earliest_key.to_bits(), Ordering::Relaxed);
+}
