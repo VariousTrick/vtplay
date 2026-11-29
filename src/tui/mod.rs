@@ -15,4 +15,4 @@ pub use history::{HistoryItem, HistoryManager};
 pub use launcher::{LaunchTarget, Launcher};
 pub use osd::OsdState;
 pub use playlist::{PlaylistEntry, PlaylistState, PlaylistTab};
-pub use settings::{scan_dir_videos, AppSettings, FavoritesManager};
+pub use settings::{scan_dir_videos, AppSettings, FavoritesManager, LoopMode};

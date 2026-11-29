@@ -40,6 +40,11 @@ pub enum OsdPopupKind {
         preset: ColorFilterPreset,
         hue_deg: Option<u16>,
     },
+    AbLoop {
+        a: Option<f64>,
+        b: Option<f64>,
+    },
+    Speed(f64),
     Notice(&'static str),
 }
 
@@ -95,6 +100,12 @@ pub struct OsdState {
     /// 非默认色彩滤镜提示标签（仅非原画时展示，保持常态极简）
     pub filter_label: Option<&'static str>,
 
+    /// 当前倍速 (1.0 为原速)
+    pub speed: f64,
+
+    /// A-B 片段循环起止时间 (None 表示未设定)
+    pub ab_loop: (Option<f64>, Option<f64>),
+
     /// 当前激活的瞬态动作浮层
     pub active_popup: Option<OsdPopup>,
 
@@ -124,6 +135,8 @@ impl Default for OsdState {
             show_stats: false,
             show_help: false,
             filter_label: None,
+            speed: 1.0,
+            ab_loop: (None, None),
             active_popup: None,
             is_visible: false,
             last_rendered_row: 0,
@@ -148,6 +161,8 @@ impl OsdState {
             show_stats: false,
             show_help: false,
             filter_label: None,
+            speed: 1.0,
+            ab_loop: (None, None),
             active_popup: None,
             is_visible: false,
             last_rendered_row: 0,
@@ -209,6 +224,22 @@ impl OsdState {
         self.active_popup = Some(OsdPopup::new(
             OsdPopupKind::Filter { preset, hue_deg },
             Duration::from_millis(1800),
+        ));
+    }
+
+    /// 触发 A-B 循环浮层反馈（1.8 秒自动淡出）
+    pub fn trigger_ab_loop(&mut self, a: Option<f64>, b: Option<f64>) {
+        self.active_popup = Some(OsdPopup::new(
+            OsdPopupKind::AbLoop { a, b },
+            Duration::from_millis(1800),
+        ));
+    }
+
+    /// 触发倍速切换浮层反馈（1.5 秒自动淡出）
+    pub fn trigger_speed(&mut self, speed: f64) {
+        self.active_popup = Some(OsdPopup::new(
+            OsdPopupKind::Speed(speed),
+            Duration::from_millis(1500),
         ));
     }
 
@@ -311,6 +342,39 @@ impl OsdState {
                 OsdPopupKind::Filter { preset, hue_deg } => {
                     self.render_filter_hud(&mut out, term_w, preset, hue_deg);
                 }
+                OsdPopupKind::AbLoop { a, b } => {
+                    out.push_str(C_BAR_BG);
+                    match (a, b) {
+                        (Some(ta), Some(tb)) => {
+                            let sa = format_duration(ta);
+                            let sb = format_duration(tb);
+                            let _ = write!(
+                                out,
+                                " {C_BADGE_BG}{C_GREEN} 🔁 A-B 循环: {sa} ──▶ {sb} {C_RESET}{C_BAR_BG} "
+                            );
+                        }
+                        (Some(ta), None) => {
+                            let sa = format_duration(ta);
+                            let _ = write!(
+                                out,
+                                " {C_BADGE_BG}{C_YELLOW} 🔁 A-B 循环: 已设 A = {sa} (再按设定 B) {C_RESET}{C_BAR_BG} "
+                            );
+                        }
+                        _ => {
+                            let _ = write!(
+                                out,
+                                " {C_BADGE_BG}{C_TEXT_MUTED} ⏹ 已清除 A-B 循环 {C_RESET}{C_BAR_BG} "
+                            );
+                        }
+                    }
+                }
+                OsdPopupKind::Speed(spd) => {
+                    out.push_str(C_BAR_BG);
+                    let _ = write!(
+                        out,
+                        " {C_BADGE_BG}{C_CYAN} ⚡ 播放倍速: {spd:.2}x {C_RESET}{C_BAR_BG} "
+                    );
+                }
                 OsdPopupKind::Notice(msg) => {
                     out.push_str(C_BAR_BG);
                     let _ = write!(out, " {C_BADGE_BG}{C_CYAN} {msg} {C_RESET}{C_BAR_BG} ");
@@ -375,7 +439,15 @@ impl OsdState {
             // 宽屏模式：空间充裕时完整呈现三段式迷你进度轨
             let rail_len = (term_w as usize).saturating_sub(needed_len);
             out.push_str(&left_text);
-            render_rail(out, rail_len, self.current_secs, self.buffered_secs, self.total_secs, C_CYAN);
+            render_rail_ab(
+                out,
+                rail_len,
+                self.current_secs,
+                self.buffered_secs,
+                self.total_secs,
+                C_CYAN,
+                self.ab_loop,
+            );
             out.push(' ');
             out.push_str(&right_text);
         } else if term_w >= 75 {
@@ -420,7 +492,15 @@ impl OsdState {
         out.push_str(C_BAR_BG);
         out.push_str(&left);
         if rail_len >= 8 {
-            render_rail(out, rail_len, self.current_secs, self.buffered_secs, self.total_secs, C_CYAN);
+            render_rail_ab(
+                out,
+                rail_len,
+                self.current_secs,
+                self.buffered_secs,
+                self.total_secs,
+                C_CYAN,
+                self.ab_loop,
+            );
             out.push_str("  ");
         }
         out.push_str(&badge);
@@ -485,6 +565,27 @@ impl OsdState {
             extra_len += visible_len(&tag);
             extra.push_str(&tag);
         }
+        if (self.speed - 1.0).abs() > 0.01 {
+            let tag = format!(" {C_BADGE_BG}{C_CYAN} {:.2}x {C_RESET}{C_BAR_BG}", self.speed);
+            extra_len += visible_len(&tag);
+            extra.push_str(&tag);
+        }
+        if let (Some(a), Some(b)) = self.ab_loop {
+            let tag = format!(
+                " {C_BADGE_BG}{C_GREEN} A-B {}~{} {C_RESET}{C_BAR_BG}",
+                format_duration(a),
+                format_duration(b)
+            );
+            extra_len += visible_len(&tag);
+            extra.push_str(&tag);
+        } else if let Some(a) = self.ab_loop.0 {
+            let tag = format!(
+                " {C_BADGE_BG}{C_YELLOW} A:{} {C_RESET}{C_BAR_BG}",
+                format_duration(a)
+            );
+            extra_len += visible_len(&tag);
+            extra.push_str(&tag);
+        }
         if self.muted {
             let tag = format!(" {C_BADGE_BG}{C_RED} 静音 {C_RESET}{C_BAR_BG}");
             extra_len += visible_len(&tag);
@@ -500,7 +601,15 @@ impl OsdState {
         out.push_str(C_BAR_BG);
         out.push_str(&left);
         if rail_len >= 8 {
-            render_rail(out, rail_len, self.current_secs, self.buffered_secs, self.total_secs, C_YELLOW);
+            render_rail_ab(
+                out,
+                rail_len,
+                self.current_secs,
+                self.buffered_secs,
+                self.total_secs,
+                C_YELLOW,
+                self.ab_loop,
+            );
             out.push(' ');
         }
         if !extra.is_empty() {
@@ -588,7 +697,70 @@ impl OsdState {
     }
 }
 
-/// 绘制三段式高精平滑细圆点轨道：已播放(━) + ●游标 + 已缓存(━) + 未加载(─)
+/// 绘制三段式高精平滑细圆点轨道（支持 A-B 循环区间绿色高亮）
+fn render_rail_ab(
+    out: &mut String,
+    rail_len: usize,
+    current: f64,
+    buffered_secs: f64,
+    total: f64,
+    active_color: &str,
+    ab_loop: (Option<f64>, Option<f64>),
+) {
+    if rail_len == 0 {
+        return;
+    }
+
+    let to_idx = |t: f64| -> usize {
+        if total > 0.0 {
+            ((rail_len.saturating_sub(1)) as f64 * (t / total).clamp(0.0, 1.0)).round() as usize
+        } else {
+            0
+        }
+    };
+
+    let dot_idx = to_idx(current);
+    let buf_idx = to_idx(current + buffered_secs).max(dot_idx);
+    let ab_a = ab_loop.0.map(to_idx);
+    let ab_b = ab_loop.1.map(to_idx);
+
+    for i in 0..rail_len {
+        if i == dot_idx {
+            out.push_str(C_DOT);
+            out.push('●');
+        } else if ab_a == Some(i) || ab_b == Some(i) {
+            out.push_str(C_GREEN);
+            out.push('◆');
+        } else if let (Some(a_i), Some(b_i)) = (ab_a, ab_b) {
+            if i > a_i && i < b_i {
+                out.push_str(C_GREEN);
+                out.push('━');
+            } else if i < dot_idx {
+                out.push_str(active_color);
+                out.push('━');
+            } else if i <= buf_idx {
+                out.push_str(C_BUFFERED);
+                out.push('━');
+            } else {
+                out.push_str(C_TEXT_DIM);
+                out.push('─');
+            }
+        } else if i < dot_idx {
+            out.push_str(active_color);
+            out.push('━');
+        } else if i <= buf_idx {
+            out.push_str(C_BUFFERED);
+            out.push('━');
+        } else {
+            out.push_str(C_TEXT_DIM);
+            out.push('─');
+        }
+    }
+    out.push_str(C_RESET);
+    out.push_str(C_BAR_BG);
+}
+
+/// 绘制通用三段式轨道（用于音量等无 A-B 区间场景）
 fn render_rail(
     out: &mut String,
     rail_len: usize,
@@ -597,50 +769,7 @@ fn render_rail(
     total: f64,
     active_color: &str,
 ) {
-    if rail_len == 0 {
-        return;
-    }
-
-    let ratio = if total > 0.0 {
-        (current / total).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-
-    let dot_idx = ((rail_len.saturating_sub(1)) as f64 * ratio).round() as usize;
-
-    let buf_ratio = if total > 0.0 {
-        ((current + buffered_secs) / total).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let buf_idx = (((rail_len.saturating_sub(1)) as f64 * buf_ratio).round() as usize).max(dot_idx);
-
-    // 1. 已播放段（高亮主色）
-    out.push_str(active_color);
-    for _ in 0..dot_idx {
-        out.push('━');
-    }
-
-    // 2. 播放游标
-    out.push_str(C_DOT);
-    out.push('●');
-
-    // 3. 已缓冲段（次级中亮蓝灰，指示已预读入 500MB 环形缓冲的数据）
-    if buf_idx > dot_idx {
-        out.push_str(C_BUFFERED);
-        for _ in (dot_idx + 1)..=buf_idx {
-            out.push('━');
-        }
-    }
-
-    // 4. 未下载段（暗灰细线轨）
-    out.push_str(C_TEXT_DIM);
-    for _ in (buf_idx + 1)..rail_len {
-        out.push('─');
-    }
-    out.push_str(C_RESET);
-    out.push_str(C_BAR_BG);
+    render_rail_ab(out, rail_len, current, buffered_secs, total, active_color, (None, None));
 }
 
 /// 辅助计算含 ANSI 颜色转义序列的文本在终端中的实际可见字符宽度

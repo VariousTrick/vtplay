@@ -1,4 +1,5 @@
-// 基于 cpal 的音频设备输出与播放模块（自动绑定系统默认输出设备，支持绝对音频主时钟）
+// 基于 cpal 的音频设备输出与播放模块（自动绑定系统默认输出设备，支持绝对音频主时钟与 WSOLA 变速不变调）
+use crate::audio::wsola::WsolaProcessor;
 use crate::error::{Result, TermpvError};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::Stream;
@@ -17,10 +18,12 @@ pub struct AudioPlayer {
     played_samples: Arc<AtomicU64>,
     base_pts_us: Arc<AtomicU64>,
     volume_bits: Arc<AtomicU32>,
+    speed_bits: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     started: Arc<AtomicBool>,
     last_callback: Arc<Mutex<Option<(std::time::Instant, u64)>>>,
+    wsola: Arc<Mutex<WsolaProcessor>>,
 }
 
 impl AudioPlayer {
@@ -69,18 +72,22 @@ impl AudioPlayer {
         let played_samples = Arc::new(AtomicU64::new(0));
         let base_pts_us = Arc::new(AtomicU64::new(0));
         let volume_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let speed_bits = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let muted = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let started = Arc::new(AtomicBool::new(false));
         let last_callback = Arc::new(Mutex::new(None));
+        let wsola = Arc::new(Mutex::new(WsolaProcessor::new(sample_rate, channels)));
 
         let buf_clone = Arc::clone(&buffer);
         let hist_clone = Arc::clone(&history_buffer);
         let played_clone = Arc::clone(&played_samples);
         let vol_clone = Arc::clone(&volume_bits);
+        let speed_clone = Arc::clone(&speed_bits);
         let mute_clone = Arc::clone(&muted);
         let paused_clone = Arc::clone(&paused);
         let cb_clone = Arc::clone(&last_callback);
+        let wsola_clone = Arc::clone(&wsola);
 
         // 创建音频硬件拉流回调（高优先级异步流填充，不阻塞视频时钟）
         let stream = device
@@ -95,9 +102,11 @@ impl AudioPlayer {
                         channels,
                         &played_clone,
                         &vol_clone,
+                        &speed_clone,
                         &mute_clone,
                         &paused_clone,
                         &cb_clone,
+                        &wsola_clone,
                     );
                 },
                 move |err| {
@@ -118,14 +127,17 @@ impl AudioPlayer {
             played_samples,
             base_pts_us,
             volume_bits,
+            speed_bits,
             muted,
             paused,
             started,
             last_callback,
+            wsola,
         })
     }
 
     /// 核心声卡数据填充回调（运行于高优先级音频线程，同时将播放完的 PCM 移入后向历史缓冲）
+    #[allow(clippy::too_many_arguments)]
     fn audio_callback(
         data: &mut [f32],
         buffer: &Arc<Mutex<VecDeque<f32>>>,
@@ -134,9 +146,11 @@ impl AudioPlayer {
         channels: u16,
         played_samples: &Arc<AtomicU64>,
         vol_bits: &Arc<AtomicU32>,
+        speed_bits: &Arc<AtomicU32>,
         muted: &Arc<AtomicBool>,
         paused: &Arc<AtomicBool>,
         last_callback: &Arc<Mutex<Option<(std::time::Instant, u64)>>>,
+        wsola: &Arc<Mutex<WsolaProcessor>>,
     ) {
         if paused.load(Ordering::Relaxed) {
             data.fill(0.0);
@@ -145,6 +159,7 @@ impl AudioPlayer {
 
         let is_muted = muted.load(Ordering::Relaxed);
         let vol = f32::from_bits(vol_bits.load(Ordering::Relaxed));
+        let speed = f32::from_bits(speed_bits.load(Ordering::Relaxed)) as f64;
         let gain = if is_muted { 0.0 } else { vol };
 
         let mut guard = match buffer.lock() {
@@ -156,18 +171,32 @@ impl AudioPlayer {
         };
 
         let mut hist_guard = history_buffer.lock().ok();
-        let mut actual_played = 0u64;
+        let actual_played: u64;
 
-        for sample in data.iter_mut() {
-            if let Some(s) = guard.pop_front() {
-                *sample = s * gain;
-                if let Some(h) = &mut hist_guard {
-                    h.push_back(s);
-                }
-                actual_played += 1;
-            } else {
-                *sample = 0.0;
+        if (speed - 1.0).abs() < 0.01 {
+            if let Ok(mut w) = wsola.try_lock() {
+                w.reset();
             }
+            let mut count = 0u64;
+            for sample in data.iter_mut() {
+                if let Some(s) = guard.pop_front() {
+                    *sample = s * gain;
+                    if let Some(h) = &mut hist_guard {
+                        h.push_back(s);
+                    }
+                    count += 1;
+                } else {
+                    *sample = 0.0;
+                }
+            }
+            actual_played = count;
+        } else if let Ok(mut w) = wsola.lock() {
+            let (_written, src_consumed) =
+                w.render_into(&mut guard, hist_guard.as_deref_mut(), data, gain, speed);
+            actual_played = src_consumed as u64;
+        } else {
+            data.fill(0.0);
+            actual_played = 0;
         }
 
         // 限制后向音频历史缓冲上限为 60 秒（约 23MB，对齐 MPV 的回退缓存）
@@ -242,12 +271,13 @@ impl AudioPlayer {
         let secs_played = (played as f64) / rate_chan;
 
         // 平滑插值：利用单调时钟平滑两次声卡回调之间的时间间隔，消除阶梯抖动
+        let speed = f32::from_bits(self.speed_bits.load(Ordering::Relaxed)) as f64;
         let interp = if let Ok(guard) = self.last_callback.lock() {
             if let Some((inst, samples_at)) = *guard {
                 if played >= samples_at {
                     let elapsed = inst.elapsed().as_secs_f64();
-                    // 最多插值到下一次回调周期（约 35ms），防止过度外推
-                    elapsed.min(0.035)
+                    // 最多插值到下一次回调周期（约 35ms），按倍速推进，防止过度外推
+                    elapsed.min(0.035) * speed
                 } else {
                     0.0
                 }
@@ -340,6 +370,9 @@ impl AudioPlayer {
                 if let Ok(mut cb) = self.last_callback.lock() {
                     *cb = None;
                 }
+                if let Ok(mut w) = self.wsola.lock() {
+                    w.reset();
+                }
                 true
             } else {
                 false
@@ -378,6 +411,9 @@ impl AudioPlayer {
                 if let Ok(mut cb) = self.last_callback.lock() {
                     *cb = None;
                 }
+                if let Ok(mut w) = self.wsola.lock() {
+                    w.reset();
+                }
                 true
             } else {
                 false
@@ -401,6 +437,19 @@ impl AudioPlayer {
         if let Ok(mut cb) = self.last_callback.lock() {
             *cb = None;
         }
+        if let Ok(mut w) = self.wsola.lock() {
+            w.reset();
+        }
+    }
+
+    /// 设置播放倍速 (0.20 ~ 4.00)
+    pub fn set_speed(&self, speed: f64) {
+        self.speed_bits
+            .store((speed as f32).clamp(0.20, 4.00).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn speed(&self) -> f64 {
+        f32::from_bits(self.speed_bits.load(Ordering::Relaxed)) as f64
     }
 
     /// 设置播放音量 (0.0 ~ 2.0)

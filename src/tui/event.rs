@@ -50,7 +50,11 @@ pub enum PlayerAction {
     PrevTrack,
     /// A-B 片段循环三态切换（预留接口）
     AbLoop,
-    /// 播放倍速档位调节（预留接口）
+    /// 播放倍速调节（相对增减，如 speed +0.1 / speed -0.1）
+    AdjustSpeed(f32),
+    /// 直接定速（如 speed =2.0 / speed =0.5）
+    SetSpeed(f32),
+    /// 按默认步进加速 / 减速 / 重置（兼容别名）
     SpeedUp,
     SpeedDown,
     SpeedReset,
@@ -271,6 +275,16 @@ pub fn parse_action(spec: &str) -> Option<PlayerAction> {
         "next" => Some(PlayerAction::NextTrack),
         "prev" => Some(PlayerAction::PrevTrack),
         "ab-loop" => Some(PlayerAction::AbLoop),
+        "speed" => {
+            let raw = arg?;
+            if let Some(exact) = raw.strip_prefix('=') {
+                let v = exact.parse::<f32>().ok()?;
+                Some(PlayerAction::SetSpeed(v.clamp(0.2, 4.0)))
+            } else {
+                let delta = raw.trim_start_matches('+').parse::<f32>().ok()?;
+                Some(PlayerAction::AdjustSpeed(delta))
+            }
+        }
         "speed-up" => Some(PlayerAction::SpeedUp),
         "speed-down" => Some(PlayerAction::SpeedDown),
         "speed-reset" => Some(PlayerAction::SpeedReset),
@@ -310,6 +324,9 @@ pub fn format_action(action: PlayerAction) -> String {
         PlayerAction::NextTrack => "next".to_string(),
         PlayerAction::PrevTrack => "prev".to_string(),
         PlayerAction::AbLoop => "ab-loop".to_string(),
+        PlayerAction::AdjustSpeed(d) if d >= 0.0 => format!("speed +{d:.2}"),
+        PlayerAction::AdjustSpeed(d) => format!("speed {d:.2}"),
+        PlayerAction::SetSpeed(s) => format!("speed ={s:.2}"),
         PlayerAction::SpeedUp => "speed-up".to_string(),
         PlayerAction::SpeedDown => "speed-down".to_string(),
         PlayerAction::SpeedReset => "speed-reset".to_string(),
@@ -351,10 +368,13 @@ pub fn describe_action(action: PlayerAction) -> String {
         PlayerAction::ToggleAutoNext => "开关自动连播".to_string(),
         PlayerAction::NextTrack => "下一集".to_string(),
         PlayerAction::PrevTrack => "上一集".to_string(),
-        PlayerAction::AbLoop => "A-B 片段循环 (即将接入)".to_string(),
-        PlayerAction::SpeedUp => "加速档位 (即将接入)".to_string(),
-        PlayerAction::SpeedDown => "减速档位 (即将接入)".to_string(),
-        PlayerAction::SpeedReset => "重置 1.0x 倍速 (即将接入)".to_string(),
+        PlayerAction::AbLoop => "A-B 片段循环 (设A / 设B / 清除)".to_string(),
+        PlayerAction::AdjustSpeed(d) if d >= 0.0 => format!("播放倍速 +{d:.2}x"),
+        PlayerAction::AdjustSpeed(d) => format!("播放倍速 {d:.2}x"),
+        PlayerAction::SetSpeed(s) => format!("直接设为 {s:.2}x 倍速"),
+        PlayerAction::SpeedUp => "播放加速 (按默认步进)".to_string(),
+        PlayerAction::SpeedDown => "播放减速 (按默认步进)".to_string(),
+        PlayerAction::SpeedReset => "重置 1.0x 倍速".to_string(),
         PlayerAction::Quit => "退出播放器".to_string(),
         PlayerAction::None => "无动作".to_string(),
     }
@@ -417,7 +437,7 @@ impl Default for KeyMap {
             (KeyCombo::new(Char('R')), PlayerAction::ResetState),
             (KeyCombo::new(Char('?')), PlayerAction::ToggleHelp),
             (KeyCombo::new(F(1)), PlayerAction::ToggleHelp),
-            // 释放出来的 l 与 [/] 留给 A-B 循环与倍速
+            // 释放出来的 l 与 [/] 留给 A-B 循环与倍速（默认步进 ±0.10x）
             (KeyCombo::new(Char('l')), PlayerAction::AbLoop),
             (KeyCombo::new(Char('[')), PlayerAction::SpeedDown),
             (KeyCombo::new(Char(']')), PlayerAction::SpeedUp),
@@ -434,6 +454,26 @@ impl KeyMap {
         } else {
             self.bindings.push((combo, action));
         }
+    }
+
+    /// 检测核心动作（退出 / 暂停）是否被完全覆盖导致无键可用
+    pub fn check_core_bindings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        let has_quit = self
+            .bindings
+            .iter()
+            .any(|(_, a)| *a == PlayerAction::Quit);
+        if !has_quit {
+            warnings.push("核心动作 \"quit\" (退出) 未绑定任何按键".to_string());
+        }
+        let has_pause = self
+            .bindings
+            .iter()
+            .any(|(_, a)| *a == PlayerAction::TogglePause);
+        if !has_pause {
+            warnings.push("核心动作 \"pause\" (暂停) 未绑定任何按键".to_string());
+        }
+        warnings
     }
 
     /// 将终端按键事件映射为动作

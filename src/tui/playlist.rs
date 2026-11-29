@@ -4,7 +4,7 @@ use crate::tui::osd::{
     C_BADGE_BG, C_CYAN, C_GREEN, C_PEACH, C_PURPLE, C_RESET, C_TEXT_DIM, C_TEXT_MAIN,
     C_TEXT_MUTED, C_YELLOW,
 };
-use crate::tui::settings::{AppSettings, FavoriteItem, FavoritesManager};
+use crate::tui::settings::{AppSettings, FavoriteItem, FavoritesManager, LoopMode};
 use std::fmt::Write as FmtWrite;
 
 /// 播放列表顶部三个 Tab 分区
@@ -319,10 +319,11 @@ impl PlaylistState {
 
         // 第 2 行：状态开关提示（自动连播 + 收藏标记）
         let is_cur_fav = self.favorites_cache.iter().any(|f| f.url_or_path == current_url);
-        let auto_badge = if settings.auto_next {
-            format!("{C_GREEN}连播:开")
-        } else {
-            format!("{C_TEXT_MUTED}连播:关")
+        let auto_badge = match settings.loop_mode {
+            LoopMode::StopAtEnd => format!("{C_TEXT_MUTED}播完停止"),
+            LoopMode::Sequential => format!("{C_GREEN}顺序连播"),
+            LoopMode::LoopPlaylist => format!("{C_CYAN}列表循环"),
+            LoopMode::LoopSingle => format!("{C_YELLOW}单曲循环"),
         };
         let fav_badge = if is_cur_fav {
             format!("{C_YELLOW}★已收藏")

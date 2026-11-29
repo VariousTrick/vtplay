@@ -13,11 +13,11 @@
 | `m` | 切换渲染模式（`Kitty` → `HalfBlock` → `Braille 2×4` → `ASCII`） | `cycle-mode` |
 | `c` | 切换 3D LUT 色彩风格（`原画` / `暗调留肤` / `罪恶之城红` / `赛博蓝` / `黑白电影` / `青橙` / `自定义色相`） | `cycle-filter` |
 | `{` / `}` | 实时旋转自定义留色色相中心（`-10°` / `+10°`） | `hue -10` / `hue +10` |
-| `R` | **一键重置默认状态**（恢复原画，后续将一并重置 1.0x 倍速与 A-B 循环） | `reset` |
+| `R` | **一键重置默认状态**（1.0x 原速 / 原画滤镜 / 清除 A-B 循环） | `reset` |
 | `?` / `F1` | **打开 / 关闭动态快捷键帮助浮层**（实时反映 `config.toml` 生效键位） | `help` |
 | `o` / `Tab` | 显示 / 隐藏底部详细状态栏（FPS / 缓存 / 渲染后端 / 音量） | `osd` |
-| `l` | A-B 片段循环（预留键位，下阶段接入） | `ab-loop` |
-| `[` / `]` | 减速 / 加速档位（预留键位，下阶段接入） | `speed-down` / `speed-up` |
+| `l` | **A-B 片段循环**三态切换（设 A → 设 B 开始循环 → 清除，进度条绿色高亮） | `ab-loop` |
+| `[` / `]` | **变速不变调**（`0.20x ~ 4.00x`，默认步进 `±0.10x`，近 `1.00x` 自动吸附） | `speed-down` / `speed-up` |
 | `Esc` | 分层关闭当前浮层（播放列表 → 帮助浮层 → 状态栏 → 提示，防误退） | `close` |
 | `q` | 退出播放 | `quit` |
 
@@ -44,23 +44,44 @@
 
 ```toml
 [general]
+loop_mode = "sequential"       # stop / sequential / playlist / single
 auto_next = true
 auto_scan_dir = true
 default_render_mode = "auto"   # auto / kitty / sixel / half-block / braille / ascii
 default_volume = 1.00
-speed_presets = [0.50, 0.75, 1.00, 1.25, 1.50, 2.00, 3.00]
+speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
 
 [keys]
-# 支持参数化指令，未列出的键位保持内置默认：
+# 支持参数化指令，未列出的键位保持内置默认；若同一键在 [keys] 中重复定义，启动器设置页会提示冲突警告：
 "right" = "seek +5"
 "left" = "seek -5"
 "up" = "seek +60"
 "down" = "seek -60"
-# 你也可以自由绑定任意新按键，例如：
-# "d" = "seek +3"
+# 自由自定义示例：
+# "d" = "seek +3"              # 每次快进 3 秒
+# "g" = "speed +0.25"          # 每次加速 0.25x
+# "2" = "speed =2.0"           # 一键直达 2.0x 倍速
 # "l" = "ab-loop"
 # "R" = "reset"
 ```
+
+### 全部可配置指令参考表 (`[keys]`)
+
+| 指令语法 | 说明 | 示例 |
+| :--- | :--- | :--- |
+| `seek <秒>` | 相对当前位置跳转指定秒数（正快进 / 负快退） | `"right" = "seek +5"` / `"d" = "seek +3"` |
+| `speed <+增量/-减量>` | 相对调整倍速（范围 `0.20x ~ 4.00x`） | `"]" = "speed +0.1"` / `"[" = "speed -0.1"` |
+| `speed =<倍速>` | 直接设定为目标倍速（范围 `0.20x ~ 4.00x`） | `"2" = "speed =2.0"` |
+| `speed-up` / `speed-down` / `speed-reset` | 按 `speed_step` 增减或重置为 `1.00x` | `"]" = "speed-up"` |
+| `volume <+增量/-减量>` | 调节音量（小数或百分比） | `"+" = "volume +0.05"` / `"+" = "volume +5%"` |
+| `hue <+度/-度>` | 旋转自定义留色色相中心 | `"{" = "hue -10"` / `"}" = "hue +10"` |
+| `pause` / `mute` / `quit` | 暂停、静音、退出 | `"space" = "pause"` |
+| `ab-loop` / `reset` / `help` / `osd` / `close` | A-B 循环、一键重置、帮助浮层、状态栏、分层关闭 | `"l" = "ab-loop"` / `"R" = "reset"` |
+| `cycle-mode` / `cycle-filter` | 切换渲染后端 / 切换 3D LUT 色彩滤镜 | `"m" = "cycle-mode"` / `"c" = "cycle-filter"` |
+| `playlist` / `playlist-up` / `playlist-down` | 播放列表开关与光标移动 | `"p" = "playlist"` |
+| `playlist-tab-prev` / `playlist-tab-next` / `playlist-tab <1-3>` | 播放列表 Tab 切换 | `"shift+right" = "playlist-tab-next"` |
+| `playlist-play` / `playlist-remove` / `favorite` / `auto-next` | 播放选中、移除、收藏、切四态连播 | `"enter" = "playlist-play"` |
+| `next` / `prev` / `none` | 下一集、上一集、解绑默认按键 | `"none"` 可屏蔽默认快捷键 |
 
 ---
 

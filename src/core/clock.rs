@@ -18,6 +18,7 @@ pub struct MasterClock {
     paused_at: Option<Instant>,
     total_paused_duration: Duration,
     manual_offset_secs: f64,
+    speed: f64,
 
     // 统计指标
     last_fps_calc: Instant,
@@ -34,6 +35,7 @@ impl MasterClock {
             paused_at: None,
             total_paused_duration: Duration::ZERO,
             manual_offset_secs: 0.0,
+            speed: 1.0,
             last_fps_calc: now,
             frame_count: 0,
             current_fps: 0.0,
@@ -53,7 +55,24 @@ impl MasterClock {
         };
 
         let effective = elapsed.saturating_sub(self.total_paused_duration);
-        (effective.as_secs_f64() + self.manual_offset_secs).max(0.0)
+        (effective.as_secs_f64() * self.speed + self.manual_offset_secs).max(0.0)
+    }
+
+    /// 动态调整倍速（采用 mpv 时钟锚点法：先结算当前进度再切换斜率，杜绝画面瞬跳）
+    pub fn set_speed(&mut self, new_speed: f64) {
+        let anchored = self.current_time();
+        self.manual_offset_secs = anchored;
+        self.start_time = Some(Instant::now());
+        self.total_paused_duration = Duration::ZERO;
+        if self.paused_at.is_some() {
+            self.paused_at = Some(Instant::now());
+        }
+        self.speed = new_speed.clamp(0.20, 4.00);
+    }
+
+    #[allow(dead_code)]
+    pub fn speed(&self) -> f64 {
+        self.speed
     }
 
     /// 暂停时钟
@@ -98,9 +117,9 @@ impl MasterClock {
             return SyncDecision::Drop;
         }
 
-        // 超前超过 2 毫秒：适度等待
+        // 超前超过 2 毫秒：按当前倍速换算为真实墙钟等待时长
         if diff > 0.002 {
-            return SyncDecision::Wait(Duration::from_secs_f64(diff));
+            return SyncDecision::Wait(Duration::from_secs_f64(diff / self.speed));
         }
 
         // 准时区间

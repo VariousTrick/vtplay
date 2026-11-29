@@ -761,6 +761,21 @@ impl PlaybackPipeline {
         }
     }
 
+    /// 设置音频 WSOLA 变速不变调倍速 (0.25 ~ 4.0)
+    pub fn set_speed(&self, speed: f64) {
+        if let Some(player) = &self.audio_player {
+            player.set_speed(speed);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn speed(&self) -> f64 {
+        self.audio_player
+            .as_ref()
+            .map(|p| p.speed())
+            .unwrap_or(1.0)
+    }
+
     pub fn volume(&self) -> f32 {
         self.audio_player.as_ref().map(|p| p.volume()).unwrap_or(1.0)
     }

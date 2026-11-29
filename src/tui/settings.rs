@@ -56,35 +56,94 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(|base| base.join("termpv"))
 }
 
+/// 播放列表四态循环模式（独立于 A-B 片段循环）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LoopMode {
+    /// 播完当前集暂停/停止
+    StopAtEnd,
+    /// 顺序连播至列表末尾停止
+    #[default]
+    Sequential,
+    /// 列表循环（播完最后一集回到第一集）
+    LoopPlaylist,
+    /// 单曲循环（重复播放当前集）
+    LoopSingle,
+}
+
+impl LoopMode {
+    pub fn next(self) -> Self {
+        match self {
+            Self::StopAtEnd => Self::Sequential,
+            Self::Sequential => Self::LoopPlaylist,
+            Self::LoopPlaylist => Self::LoopSingle,
+            Self::LoopSingle => Self::StopAtEnd,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::StopAtEnd => "播完停止",
+            Self::Sequential => "顺序连播",
+            Self::LoopPlaylist => "列表循环",
+            Self::LoopSingle => "单曲循环",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StopAtEnd => "stop",
+            Self::Sequential => "sequential",
+            Self::LoopPlaylist => "playlist",
+            Self::LoopSingle => "single",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "stop" | "off" | "none" => Some(Self::StopAtEnd),
+            "sequential" | "seq" | "next" => Some(Self::Sequential),
+            "playlist" | "list" | "all" => Some(Self::LoopPlaylist),
+            "single" | "one" | "file" => Some(Self::LoopSingle),
+            _ => None,
+        }
+    }
+}
+
 /// 用户持久化偏好设置（存储于 ~/.config/termpv/config.toml）
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSettings {
-    /// 播放结束时是否自动连播列表下一集
+    /// 播放结束时是否自动连播列表下一集（兼容旧字段，与 loop_mode 联动）
     pub auto_next: bool,
+    /// 四态播放列表循环模式
+    pub loop_mode: LoopMode,
     /// 打开单个本地视频时是否自动扫描同目录视频加入当前列表
     pub auto_scan_dir: bool,
     /// 默认渲染模式
     pub default_render_mode: RenderMode,
     /// 默认启动音量 (0.1 ~ 2.0)
     pub default_volume: f32,
-    /// 倍速档位表
-    pub speed_presets: Vec<f32>,
+    /// 默认倍速步进（按 [ / ] 时每次增减幅度，默认 0.10x）
+    pub speed_step: f32,
     /// 自定义按键映射（未覆盖项使用默认键位）
     pub keymap: KeyMap,
     /// 用户在 [keys] 段落中显式覆盖的原始条目（用于无损回写 config.toml）
     pub custom_key_overrides: Vec<(String, String)>,
+    /// 解析配置文件时检测到的键位冲突或无效条目警告
+    pub config_warnings: Vec<String>,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             auto_next: true,
+            loop_mode: LoopMode::Sequential,
             auto_scan_dir: true,
             default_render_mode: RenderMode::Auto,
             default_volume: 1.0,
-            speed_presets: vec![0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0],
+            speed_step: 0.10,
             keymap: KeyMap::default(),
             custom_key_overrides: Vec::new(),
+            config_warnings: Vec::new(),
         }
     }
 }
@@ -133,21 +192,16 @@ impl AppSettings {
             RenderMode::Braille => "braille",
             RenderMode::Ascii => "ascii",
         };
-        let speeds: Vec<String> = self
-            .speed_presets
-            .iter()
-            .map(|s| format!("{s:.2}"))
-            .collect();
-
         let mut out = String::new();
         out.push_str("# termpv 配置文件 (~/.config/termpv/config.toml)\n");
         out.push_str("# 修改后重启播放器即可生效；未列出的快捷键均保留内置默认值。\n\n");
         out.push_str("[general]\n");
+        out.push_str(&format!("loop_mode = \"{}\"\n", self.loop_mode.as_str()));
         out.push_str(&format!("auto_next = {}\n", self.auto_next));
         out.push_str(&format!("auto_scan_dir = {}\n", self.auto_scan_dir));
         out.push_str(&format!("default_render_mode = \"{mode_str}\"\n"));
         out.push_str(&format!("default_volume = {:.2}\n", self.default_volume));
-        out.push_str(&format!("speed_presets = [{}]\n\n", speeds.join(", ")));
+        out.push_str(&format!("speed_step = {:.2}\n\n", self.speed_step));
 
         out.push_str("[keys]\n");
         out.push_str("# 按键自定义示例（支持参数化指令，如 \"seek +3\" / \"seek -10\" / \"volume +0.05\"）：\n");
@@ -177,6 +231,7 @@ impl AppSettings {
     pub fn parse_toml(src: &str) -> Self {
         let mut settings = Self::default();
         let mut section = "";
+        let mut seen_custom_keys = Vec::new();
 
         for raw_line in src.lines() {
             let line = strip_toml_comment(raw_line).trim();
@@ -195,9 +250,18 @@ impl AppSettings {
 
             match section {
                 "" | "general" => match key.as_str() {
+                    "loop_mode" => {
+                        if let Some(m) = LoopMode::from_str(&unquote_toml(val)) {
+                            settings.loop_mode = m;
+                            settings.auto_next = m != LoopMode::StopAtEnd;
+                        }
+                    }
                     "auto_next" => {
                         if let Some(b) = parse_bool_val(val) {
                             settings.auto_next = b;
+                            if !b && settings.loop_mode == LoopMode::Sequential {
+                                settings.loop_mode = LoopMode::StopAtEnd;
+                            }
                         }
                     }
                     "auto_scan_dir" => {
@@ -221,31 +285,44 @@ impl AppSettings {
                             settings.default_volume = v.clamp(0.1, 2.0);
                         }
                     }
-                    "speed_presets" => {
-                        let inner = val.trim().trim_start_matches('[').trim_end_matches(']');
-                        let mut list: Vec<f32> = inner
-                            .split(',')
-                            .filter_map(|s| s.trim().parse::<f32>().ok())
-                            .filter(|&v| (0.25..=4.0).contains(&v))
-                            .collect();
-                        if !list.is_empty() {
-                            list.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                            settings.speed_presets = list;
+                    "speed_step" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            settings.speed_step = v.clamp(0.05, 1.0);
                         }
                     }
                     _ => {}
                 },
                 "keys" => {
                     let act_str = unquote_toml(val);
-                    if let (Some(combo), Some(action)) =
-                        (parse_key_combo(&key), parse_action(&act_str))
-                    {
-                        settings.keymap.set_binding(combo, action);
-                        settings.custom_key_overrides.push((key, act_str));
+                    match (parse_key_combo(&key), parse_action(&act_str)) {
+                        (Some(combo), Some(action)) => {
+                            if seen_custom_keys.contains(&combo) {
+                                let warn = format!(
+                                    "键位冲突: \"{key}\" 在 [keys] 中被重复绑定，仅最后一条生效"
+                                );
+                                log::warn!("{warn}");
+                                settings.config_warnings.push(warn);
+                            } else {
+                                seen_custom_keys.push(combo);
+                            }
+                            settings.keymap.set_binding(combo, action);
+                            settings.custom_key_overrides.push((key, act_str));
+                        }
+                        _ => {
+                            let warn = format!("无效键位配置已忽略: \"{key}\" = \"{act_str}\"");
+                            log::warn!("{warn}");
+                            settings.config_warnings.push(warn);
+                        }
                     }
                 }
                 _ => {}
             }
+        }
+
+        let core_warns = settings.keymap.check_core_bindings();
+        for w in core_warns {
+            log::warn!("{w}");
+            settings.config_warnings.push(w);
         }
 
         settings
@@ -255,6 +332,11 @@ impl AppSettings {
         let mut settings = Self::default();
         if let Some(v) = extract_bool_field(src, "auto_next") {
             settings.auto_next = v;
+            settings.loop_mode = if v {
+                LoopMode::Sequential
+            } else {
+                LoopMode::StopAtEnd
+            };
         }
         if let Some(v) = extract_bool_field(src, "auto_scan_dir") {
             settings.auto_scan_dir = v;
@@ -491,18 +573,24 @@ auto_next = false
 auto_scan_dir = true
 default_render_mode = "braille"
 default_volume = 0.80
-speed_presets = [0.50, 1.00, 1.50, 2.00]
+speed_step = 0.25
 
 [keys]
 "right" = "seek +3"
 "d" = "seek +10"
+"d" = "speed +0.1"
+"2" = "speed =2.0"
 "#;
         let parsed = AppSettings::parse_toml(src);
         assert!(!parsed.auto_next);
         assert!(parsed.auto_scan_dir);
         assert_eq!(parsed.default_render_mode, RenderMode::Braille);
         assert!((parsed.default_volume - 0.80).abs() < 1e-4);
-        assert_eq!(parsed.speed_presets, vec![0.5, 1.0, 1.5, 2.0]);
+        assert!((parsed.speed_step - 0.25).abs() < 1e-4);
+        assert!(parsed
+            .config_warnings
+            .iter()
+            .any(|w| w.contains("键位冲突")));
         assert_eq!(
             parsed.keymap.resolve(crossterm::event::KeyEvent::new(
                 crossterm::event::KeyCode::Right,
@@ -515,7 +603,14 @@ speed_presets = [0.50, 1.00, 1.50, 2.00]
                 crossterm::event::KeyCode::Char('d'),
                 crossterm::event::KeyModifiers::NONE
             )),
-            crate::tui::event::PlayerAction::Seek(10)
+            crate::tui::event::PlayerAction::AdjustSpeed(0.1)
+        );
+        assert_eq!(
+            parsed.keymap.resolve(crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('2'),
+                crossterm::event::KeyModifiers::NONE
+            )),
+            crate::tui::event::PlayerAction::SetSpeed(2.0)
         );
     }
 

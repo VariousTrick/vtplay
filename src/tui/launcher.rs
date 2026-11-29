@@ -144,7 +144,9 @@ impl Launcher {
                         *selected = (*selected + 1) % 5;
                     }
                     KeyCode::Char('a') => {
-                        self.settings.auto_next = !self.settings.auto_next;
+                        self.settings.loop_mode = self.settings.loop_mode.next();
+                        self.settings.auto_next =
+                            self.settings.loop_mode != crate::tui::settings::LoopMode::StopAtEnd;
                         let _ = self.settings.save();
                     }
                     KeyCode::Char('s') => {
@@ -377,15 +379,21 @@ impl Launcher {
                         self.screen = LauncherScreen::MainMenu { selected: 3 };
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 4 } else { *selected - 1 };
+                        *selected = if *selected == 0 { 5 } else { *selected - 1 };
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 5;
+                        *selected = (*selected + 1) % 6;
                     }
                     KeyCode::Left => {
                         if *selected == 3 {
                             self.settings.default_volume =
                                 (self.settings.default_volume - 0.05).clamp(0.1, 2.0);
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 4 {
+                            self.settings.speed_step =
+                                ((self.settings.speed_step - 0.05) * 100.0).round() / 100.0;
+                            self.settings.speed_step = self.settings.speed_step.clamp(0.05, 1.0);
                             let _ = self.settings.save();
                             *saved_notice = true;
                         } else if *selected == 2 {
@@ -398,7 +406,9 @@ impl Launcher {
                     KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') => {
                         match *selected {
                             0 => {
-                                self.settings.auto_next = !self.settings.auto_next;
+                                self.settings.loop_mode = self.settings.loop_mode.next();
+                                self.settings.auto_next = self.settings.loop_mode
+                                    != crate::tui::settings::LoopMode::StopAtEnd;
                             }
                             1 => {
                                 self.settings.auto_scan_dir = !self.settings.auto_scan_dir;
@@ -411,7 +421,12 @@ impl Launcher {
                                 self.settings.default_volume =
                                     (self.settings.default_volume + 0.05).clamp(0.1, 2.0);
                             }
-                            4 => {}
+                            4 => {
+                                self.settings.speed_step =
+                                    ((self.settings.speed_step + 0.05) * 100.0).round() / 100.0;
+                                self.settings.speed_step = self.settings.speed_step.clamp(0.05, 1.0);
+                            }
+                            5 => {}
                             _ => {}
                         }
                         let _ = self.settings.save();
@@ -660,11 +675,14 @@ impl Launcher {
             wln!(out)?;
         }
 
-        let auto_next_lbl = if self.settings.auto_next { "\x1b[38;2;166;227;161;1m开\x1b[0m" } else { "\x1b[38;2;140;150;170m关\x1b[0m" };
+        let loop_lbl = format!(
+            "\x1b[38;2;166;227;161;1m{}\x1b[0m",
+            self.settings.loop_mode.display_name()
+        );
         let auto_scan_lbl = if self.settings.auto_scan_dir { "\x1b[38;2;166;227;161;1m开\x1b[0m" } else { "\x1b[38;2;140;150;170m关\x1b[0m" };
         wln!(
             out,
-            "  \x1b[38;2;140;150;170m播放设置:  [a] 自动连播: {auto_next_lbl}   \x1b[38;2;140;150;170m[s] 自动扫同目录: {auto_scan_lbl}\x1b[0m"
+            "  \x1b[38;2;140;150;170m播放设置:  [a] 连播模式: {loop_lbl}   \x1b[38;2;140;150;170m[s] 自动扫同目录: {auto_scan_lbl}\x1b[0m"
         )?;
 
         let sep_len = (term_w as usize).clamp(35, 70);
@@ -981,8 +999,8 @@ impl Launcher {
 
         let rows = [
             (
-                "自动连播下一集",
-                if self.settings.auto_next { "开启" } else { "关闭" }.to_string(),
+                "列表循环模式",
+                self.settings.loop_mode.display_name().to_string(),
             ),
             (
                 "单播时自动扫描同目录视频",
@@ -990,6 +1008,10 @@ impl Launcher {
             ),
             ("默认视频渲染模式", mode_lbl.to_string()),
             ("默认启动音量 (←/→ 调节)", format!("{vol_pct}%")),
+            (
+                "默认倍速步进 (←/→ 调节)",
+                format!("{:.2}x", self.settings.speed_step),
+            ),
             ("立即生成 / 写入默认 config.toml", "按 Enter 写入".to_string()),
         ];
 
@@ -1012,7 +1034,11 @@ impl Launcher {
             wln!(out)?;
         }
 
-        if saved_notice {
+        if !self.settings.config_warnings.is_empty() {
+            for warn in self.settings.config_warnings.iter().take(2) {
+                wln!(out, "  \x1b[38;2;249;226;175;1m⚠ {warn}\x1b[0m")?;
+            }
+        } else if saved_notice {
             wln!(
                 out,
                 "  \x1b[38;2;166;227;161;1m✅ 已保存至 config.toml（键位自定义可直接编辑该文件的 [keys] 段落）\x1b[0m"
@@ -1020,7 +1046,7 @@ impl Launcher {
         } else {
             wln!(
                 out,
-                "  \x1b[38;2;140;150;170m提示: 如需自定义快进秒数或改键，可直接编辑 config.toml 的 [keys] 段\x1b[0m"
+                "  \x1b[38;2;140;150;170m提示: 如需自定义快进秒数、定速或改键，可直接编辑 config.toml 的 [keys] 段\x1b[0m"
             )?;
         }
 

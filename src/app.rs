@@ -5,7 +5,7 @@ use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, TermpvError};
 use crate::render::{buffer::RgbFrame, Layout, RenderEngine};
 use crate::tui::{
-    drain_actions, AppSettings, FavoritesManager, HistoryManager, OsdState, PlayerAction,
+    drain_actions, AppSettings, FavoritesManager, HistoryManager, LoopMode, OsdState, PlayerAction,
     PlaylistEntry, PlaylistState, PlaylistTab, TerminalGuard,
 };
 use crossterm::terminal;
@@ -28,6 +28,10 @@ pub struct App {
     current_seek_gen: u64,
     pending_seek_snap: bool,
     needs_paused_redraw: bool,
+    speed: f64,
+    ab_loop_a: Option<f64>,
+    ab_loop_b: Option<f64>,
+    last_ab_jump_at: Option<Instant>,
 }
 
 impl App {
@@ -82,6 +86,10 @@ impl App {
             current_seek_gen: 0,
             pending_seek_snap: false,
             needs_paused_redraw: false,
+            speed: 1.0,
+            ab_loop_a: None,
+            ab_loop_b: None,
+            last_ab_jump_at: None,
         }
     }
 
@@ -113,9 +121,15 @@ impl App {
 
         while self.running {
             self.clock = MasterClock::new();
+            self.clock.set_speed(self.speed);
             self.osd_state.paused = false;
             self.osd_state.current_secs = 0.0;
             self.osd_state.total_secs = 0.0;
+            self.osd_state.speed = self.speed;
+            // 切集时自动清除 A-B 片段循环，避免带入下一部视频
+            self.ab_loop_a = None;
+            self.ab_loop_b = None;
+            self.osd_state.ab_loop = (None, None);
             self.pending_seek_snap = false;
 
             let (last_pts, duration, reached_eof) =
@@ -135,8 +149,25 @@ impl App {
                 continue;
             }
 
-            if reached_eof && self.settings.auto_next {
-                if let Some((_, next_entry)) = self.playlist.step_track(1) {
+            if reached_eof {
+                let next_target = match self.settings.loop_mode {
+                    LoopMode::StopAtEnd => None,
+                    LoopMode::Sequential => self.playlist.step_track(1).map(|(_, e)| e),
+                    LoopMode::LoopPlaylist => self.playlist.step_track(1).map(|(_, e)| e).or_else(|| {
+                        if self.playlist.queue.is_empty() {
+                            None
+                        } else {
+                            self.playlist.playing_idx = Some(0);
+                            self.playlist.queue.first().cloned()
+                        }
+                    }),
+                    LoopMode::LoopSingle => {
+                        let mut replay = current_entry.clone();
+                        replay.start_pts = None;
+                        Some(replay)
+                    }
+                };
+                if let Some(next_entry) = next_target {
                     write!(
                         out_writer,
                         "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J\x1b[1;1H"
@@ -170,6 +201,7 @@ impl App {
 
         // 启动工业级多线程解耦管线（后台启动 Demuxer + AudioWorker + VideoWorker）
         let pipeline = PlaybackPipeline::new(&file_path, &self.config)?;
+        pipeline.set_speed(self.speed);
         let duration = pipeline.duration();
         self.osd_state.total_secs = duration;
 
@@ -499,6 +531,21 @@ impl App {
 
             let current_pts = audio_pts.unwrap_or(frame.pts);
             final_pts = current_pts;
+
+            // A-B 片段无缝循环检测：到达 B 点时优先走 150MB/60s 内存缓冲无感回跳到 A 点
+            if let (Some(a), Some(b)) = (self.ab_loop_a, self.ab_loop_b) {
+                let cooldown_ok = self
+                    .last_ab_jump_at
+                    .map_or(true, |t| t.elapsed() >= Duration::from_millis(250));
+                if current_pts >= b && cooldown_ok {
+                    self.last_ab_jump_at = Some(Instant::now());
+                    self.last_seek_at = Some(Instant::now());
+                    self.current_seek_gen += 1;
+                    self.pending_seek_snap = true;
+                    self.clock.seek_to(a);
+                    pipeline.seek(a, self.current_seek_gen, current_pts);
+                }
+            }
             self.render_osd(avail_w, cur_term_h, current_pts, &pipeline, out_writer)?;
             if self.playlist.visible {
                 let sb = self.playlist.render_sidebar(
@@ -650,9 +697,10 @@ impl App {
             if diff < -0.050 {
                 return SyncDecision::Drop;
             }
-            // 画面超前音频超过 3ms：严格按实际差值等待音频追赶（绝不放任倍速脱缰）
+            // 画面超前音频超过 3ms：按倍速换算真实墙钟等待时长，绝不放任倍速脱缰
             if diff > 0.003 {
-                return SyncDecision::Wait(Duration::from_secs_f64(diff).min(Duration::from_millis(500)));
+                let wall_wait = diff / self.speed.max(0.25);
+                return SyncDecision::Wait(Duration::from_secs_f64(wall_wait).min(Duration::from_millis(500)));
             }
             // 准时渲染
             SyncDecision::Render
@@ -751,13 +799,16 @@ impl App {
                     });
                 }
                 PlayerAction::ToggleAutoNext => {
-                    self.settings.auto_next = !self.settings.auto_next;
+                    self.settings.loop_mode = self.settings.loop_mode.next();
+                    self.settings.auto_next = self.settings.loop_mode != LoopMode::StopAtEnd;
                     let _ = self.settings.save();
-                    self.osd_state.trigger_notice(if self.settings.auto_next {
-                        "🔁 自动连播: 开启"
-                    } else {
-                        "⏹ 自动连播: 关闭"
-                    });
+                    let msg = match self.settings.loop_mode {
+                        LoopMode::StopAtEnd => "⏹ 列表模式: 播完停止",
+                        LoopMode::Sequential => "▶ 列表模式: 顺序连播",
+                        LoopMode::LoopPlaylist => "🔁 列表模式: 列表循环",
+                        LoopMode::LoopSingle => "🔂 列表模式: 单曲循环",
+                    };
+                    self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::NextTrack => {
                     if let Some((_, entry)) = self.playlist.step_track(1) {
@@ -836,14 +887,82 @@ impl App {
                 PlayerAction::ResetState => {
                     self.render_engine.reset_filter();
                     self.osd_state.filter_label = None;
+                    self.speed = 1.0;
+                    self.clock.set_speed(1.0);
+                    pipeline.set_speed(1.0);
+                    self.osd_state.speed = 1.0;
+                    self.ab_loop_a = None;
+                    self.ab_loop_b = None;
+                    self.osd_state.ab_loop = (None, None);
                     self.needs_paused_redraw = true;
-                    self.osd_state.trigger_notice("🔄 已重置为默认状态 (原画)");
+                    self.osd_state.trigger_notice("🔄 已重置: 1.0x 原速 / 原画 / 无循环");
                 }
-                PlayerAction::AbLoop
-                | PlayerAction::SpeedUp
-                | PlayerAction::SpeedDown
-                | PlayerAction::SpeedReset => {
-                    self.osd_state.trigger_notice("⏳ 该功能将在下一阶段接入");
+                PlayerAction::AbLoop => {
+                    let cur = pipeline
+                        .current_audio_pts()
+                        .unwrap_or_else(|| self.clock.current_time());
+                    match (self.ab_loop_a, self.ab_loop_b) {
+                        (None, _) => {
+                            self.ab_loop_a = Some(cur);
+                            self.ab_loop_b = None;
+                            self.osd_state.ab_loop = (Some(cur), None);
+                            self.osd_state.trigger_ab_loop(Some(cur), None);
+                        }
+                        (Some(a), None) => {
+                            if cur > a + 0.2 {
+                                self.ab_loop_b = Some(cur);
+                                self.osd_state.ab_loop = (Some(a), Some(cur));
+                                self.osd_state.trigger_ab_loop(Some(a), Some(cur));
+                            } else {
+                                self.osd_state.trigger_notice("⚠ B 点时间需大于 A 点");
+                            }
+                        }
+                        (Some(_), Some(_)) => {
+                            self.ab_loop_a = None;
+                            self.ab_loop_b = None;
+                            self.osd_state.ab_loop = (None, None);
+                            self.osd_state.trigger_ab_loop(None, None);
+                        }
+                    }
+                }
+                PlayerAction::AdjustSpeed(delta) => {
+                    let next = apply_speed_delta(self.speed, delta as f64);
+                    self.speed = next;
+                    self.clock.set_speed(next);
+                    pipeline.set_speed(next);
+                    self.osd_state.speed = next;
+                    self.osd_state.trigger_speed(next);
+                }
+                PlayerAction::SetSpeed(target) => {
+                    let next = (target as f64).clamp(0.20, 4.00);
+                    self.speed = next;
+                    self.clock.set_speed(next);
+                    pipeline.set_speed(next);
+                    self.osd_state.speed = next;
+                    self.osd_state.trigger_speed(next);
+                }
+                PlayerAction::SpeedUp => {
+                    let next = apply_speed_delta(self.speed, self.settings.speed_step as f64);
+                    self.speed = next;
+                    self.clock.set_speed(next);
+                    pipeline.set_speed(next);
+                    self.osd_state.speed = next;
+                    self.osd_state.trigger_speed(next);
+                }
+                PlayerAction::SpeedDown => {
+                    let next = apply_speed_delta(self.speed, -(self.settings.speed_step as f64));
+                    self.speed = next;
+                    self.clock.set_speed(next);
+                    pipeline.set_speed(next);
+                    self.osd_state.speed = next;
+                    self.osd_state.trigger_speed(next);
+                }
+                PlayerAction::SpeedReset => {
+                    self.speed = 1.0;
+                    self.clock.set_speed(1.0);
+                    pipeline.set_speed(1.0);
+                    self.osd_state.speed = 1.0;
+                    self.osd_state.trigger_speed(1.0);
                 }
                 PlayerAction::AdjustVolume(delta) => {
                     let next = (pipeline.volume() + delta).clamp(0.0, 2.0);
@@ -962,5 +1081,16 @@ fn resize_rgb_bilinear(src: &RgbFrame, dst_w: u32, dst_h: u32) -> RgbFrame {
         height: dst_h,
         data: out,
         pts: src.pts,
+    }
+}
+
+/// 按相对步进调整倍速（限制在 0.20x ~ 4.00x，接近 1.00x 自动吸附，避免浮点漂移回不到原速）
+fn apply_speed_delta(current: f64, delta: f64) -> f64 {
+    let raw = ((current + delta) * 100.0).round() / 100.0;
+    let clamped = raw.clamp(0.20, 4.00);
+    if (clamped - 1.0).abs() < 0.02 {
+        1.0
+    } else {
+        clamped
     }
 }
