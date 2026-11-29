@@ -4,9 +4,13 @@ use crate::core::clock::{MasterClock, SyncDecision};
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, TermpvError};
 use crate::render::{Layout, RenderEngine};
-use crate::tui::{drain_actions, OsdState, PlayerAction, TerminalGuard};
+use crate::tui::{
+    drain_actions, AppSettings, FavoritesManager, HistoryManager, OsdState, PlayerAction,
+    PlaylistEntry, PlaylistState, PlaylistTab, TerminalGuard,
+};
 use crossterm::terminal;
 use std::io::{stdout, BufWriter, Write};
+use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +20,9 @@ pub struct App {
     clock: MasterClock,
     render_engine: RenderEngine,
     osd_state: OsdState,
+    playlist: PlaylistState,
+    settings: AppSettings,
+    pending_switch: Option<PlaylistEntry>,
     running: bool,
     last_seek_at: Option<Instant>,
     current_seek_gen: u64,
@@ -23,14 +30,37 @@ pub struct App {
 }
 
 impl App {
+    #[allow(dead_code)]
     pub fn new(config: Config) -> Self {
+        let queue = config
+            .file
+            .as_ref()
+            .map(|f| {
+                vec![PlaylistEntry::from_path_or_url(
+                    f.to_string_lossy().to_string(),
+                    config.start,
+                )]
+            })
+            .unwrap_or_default();
+        Self::with_playlist(config, queue, 0)
+    }
+
+    pub fn with_playlist(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) -> Self {
         let osd = OsdState::new(config.render_mode, config.volume, config.mute);
+        let playing_idx = if queue.is_empty() {
+            None
+        } else {
+            Some(start_idx.min(queue.len() - 1))
+        };
 
         Self {
             render_engine: RenderEngine::new(config.render_mode, config.color_filter),
             config,
             clock: MasterClock::new(),
             osd_state: osd,
+            playlist: PlaylistState::new(queue, playing_idx),
+            settings: AppSettings::load(),
+            pending_switch: None,
             running: true,
             last_seek_at: None,
             current_seek_gen: 0,
@@ -38,12 +68,81 @@ impl App {
         }
     }
 
-    /// 启动应用主生命周期，返回 (最终播放时间戳, 总时长)
+    /// 启动应用主生命周期（全程保持备用屏幕与 Raw Mode，支持播放列表无缝切流），返回 (最终播放时间戳, 总时长)
     pub fn run(&mut self) -> Result<(f64, f64)> {
-        let file_path = self.config.file.clone().ok_or_else(|| {
-            TermpvError::FileNotFound(std::path::PathBuf::from("<未指定媒体目标>"))
-        })?;
-        let path_str = file_path.to_string_lossy();
+        // 初始化 FFmpeg 并彻底静音底层 stderr 日志（杜绝在 TUI 备用屏幕下输出换行导致终端画面顶滚错位）
+        ffmpeg_next::init()
+            .map_err(|e| TermpvError::FfmpegError(format!("FFmpeg 初始化失败: {e}")))?;
+        unsafe {
+            ffmpeg_next::ffi::av_log_set_level(ffmpeg_next::ffi::AV_LOG_QUIET);
+        }
+
+        let mut current_entry = if let Some(idx) = self.playlist.playing_idx {
+            self.playlist.queue.get(idx).cloned()
+        } else {
+            self.config.file.as_ref().map(|f| {
+                PlaylistEntry::from_path_or_url(
+                    f.to_string_lossy().to_string(),
+                    self.config.start,
+                )
+            })
+        }
+        .ok_or_else(|| TermpvError::FileNotFound(PathBuf::from("<未指定媒体目标>")))?;
+
+        // 激活终端接管保护（整个多集播放会话期间仅接管一次，切换视频不闪屏）
+        let _guard = TerminalGuard::new()?;
+        let mut out_writer = BufWriter::with_capacity(8 * 1024 * 1024, stdout());
+        let mut last_result = (0.0, 0.0);
+
+        while self.running {
+            self.clock = MasterClock::new();
+            self.osd_state.paused = false;
+            self.osd_state.current_secs = 0.0;
+            self.osd_state.total_secs = 0.0;
+            self.pending_seek_snap = false;
+
+            let (last_pts, duration, reached_eof) =
+                self.play_single_entry(&current_entry, &mut out_writer)?;
+            last_result = (last_pts, duration);
+            HistoryManager::record(&current_entry.url_or_path, last_pts, duration);
+            self.playlist.refresh_caches();
+
+            if let Some(next_entry) = self.pending_switch.take() {
+                // 清空旧视频残影并无缝切至新选中条目
+                write!(
+                    out_writer,
+                    "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J\x1b[1;1H"
+                )?;
+                out_writer.flush()?;
+                current_entry = next_entry;
+                continue;
+            }
+
+            if reached_eof && self.settings.auto_next {
+                if let Some((_, next_entry)) = self.playlist.step_track(1) {
+                    write!(
+                        out_writer,
+                        "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J\x1b[1;1H"
+                    )?;
+                    out_writer.flush()?;
+                    current_entry = next_entry;
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        Ok(last_result)
+    }
+
+    fn play_single_entry<W: Write>(
+        &mut self,
+        entry: &PlaylistEntry,
+        out_writer: &mut W,
+    ) -> Result<(f64, f64, bool)> {
+        let file_path = PathBuf::from(&entry.url_or_path);
+        let path_str = &entry.url_or_path;
         let is_network_url = path_str.starts_with("http://")
             || path_str.starts_with("https://")
             || path_str.starts_with("rtsp://")
@@ -52,24 +151,13 @@ impl App {
             return Err(TermpvError::FileNotFound(file_path));
         }
 
-        if is_network_url {
-            eprintln!("\x1b[36m🌐 正在连接网络媒体流并解析元信息，请稍候...\x1b[0m");
-        }
-
-        // 初始化 FFmpeg 并彻底静音底层 stderr 日志（杜绝在 TUI 备用屏幕下输出换行导致终端画面顶滚错位）
-        ffmpeg_next::init()
-            .map_err(|e| TermpvError::FfmpegError(format!("FFmpeg 初始化失败: {e}")))?;
-        unsafe {
-            ffmpeg_next::ffi::av_log_set_level(ffmpeg_next::ffi::AV_LOG_QUIET);
-        }
-
         // 启动工业级多线程解耦管线（后台启动 Demuxer + AudioWorker + VideoWorker）
         let pipeline = PlaybackPipeline::new(&file_path, &self.config)?;
         let duration = pipeline.duration();
         self.osd_state.total_secs = duration;
 
-        // 若指定了起始断点（例如断点续播），立即执行初始 Seek
-        if let Some(start_secs) = self.config.start {
+        let start_opt = entry.start_pts.or(self.config.start);
+        if let Some(start_secs) = start_opt {
             if start_secs > 0.0 {
                 let max_target = (duration - 0.5).max(0.0);
                 let target = start_secs.clamp(0.0, max_target);
@@ -87,14 +175,10 @@ impl App {
             pipeline.source_height()
         );
 
-        // 激活终端接管保护
-        let _guard = TerminalGuard::new()?;
-        let mut out_writer = BufWriter::with_capacity(8 * 1024 * 1024, stdout());
-
-        // 计算初始尺寸并通知视频解码 Worker 准备首批缩放帧
-        // 在 Kitty 模式下启用 z=-1 背景图层，视频直接 100% 铺满整个终端高度，OSD 浮动在图层上层；
-        // 纯字符模式（HalfBlock/Ascii）保留底行用于状态文本显示
         let (term_w, term_h) = terminal::size()?;
+        let mut last_term_w = term_w;
+        let mut last_sidebar_w = self.playlist.sidebar_width(term_w);
+        let avail_w = term_w.saturating_sub(last_sidebar_w).max(20);
         let video_term_h = match self.render_engine.current_mode() {
             RenderMode::Kitty => term_h,
             _ => term_h.saturating_sub(1).max(1),
@@ -102,60 +186,110 @@ impl App {
         let (initial_layout, init_w, init_h) = self.calculate_contain_layout(
             pipeline.source_width(),
             pipeline.source_height(),
-            term_w,
+            avail_w,
             video_term_h,
         );
         pipeline.set_target_resolution(init_w, init_h);
 
         let mut last_layout = initial_layout;
-        let mut final_pts = self.config.start.unwrap_or(0.0);
+        let mut final_pts = start_opt.unwrap_or(0.0);
+        let mut reached_eof = false;
 
         let mut diag_frames = 0u64;
         let mut diag_last_wall = Instant::now();
         let mut diag_last_audio: Option<f64> = None;
         let mut diag_last_video: Option<f64> = None;
 
-        while self.running {
+        while self.running && self.pending_switch.is_none() {
             // 1. 处理用户键盘事件
-            let mode_changed = self.handle_input_events(&pipeline, &mut out_writer)?;
-            if !self.running {
+            let mode_changed =
+                self.handle_input_events(&pipeline, path_str, out_writer)?;
+            if !self.running || self.pending_switch.is_some() {
                 break;
             }
 
-            // 2. 暂停状态响应（停止帧提取与时钟步进，但持续响应键盘与 OSD 状态更新）
+            // 2. 暂停状态响应（停止帧提取与时钟步进，但持续响应键盘、列表与 OSD 状态更新）
             if self.osd_state.paused {
+                let (cur_term_w, cur_term_h) = terminal::size()?;
+                let sidebar_w = self.playlist.sidebar_width(cur_term_w);
+                let avail_w = cur_term_w.saturating_sub(sidebar_w).max(20);
+                let cur_video_h = match self.render_engine.current_mode() {
+                    RenderMode::Kitty => cur_term_h,
+                    _ => cur_term_h.saturating_sub(1).max(1),
+                };
+                if mode_changed
+                    || cur_term_w != last_term_w
+                    || sidebar_w != last_sidebar_w
+                    || cur_video_h != last_layout.term_h
+                {
+                    if sidebar_w != last_sidebar_w {
+                        write!(out_writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                    }
+                    last_term_w = cur_term_w;
+                    last_sidebar_w = sidebar_w;
+                    let (nl, ntw, nth) = self.calculate_contain_layout(
+                        pipeline.source_width(),
+                        pipeline.source_height(),
+                        avail_w,
+                        cur_video_h,
+                    );
+                    last_layout = nl;
+                    pipeline.set_target_resolution(ntw, nth);
+                }
+
                 if self.pending_seek_snap {
-                    if let Some((frame_gen, mut frame)) = pipeline.pop_video_frame_timeout(Duration::from_millis(50)) {
+                    if let Some((frame_gen, mut frame)) =
+                        pipeline.pop_video_frame_timeout(Duration::from_millis(50))
+                    {
                         if frame_gen >= self.current_seek_gen {
                             self.pending_seek_snap = false;
                             self.clock.seek_to(frame.pts);
                             self.osd_state.current_secs = frame.pts;
                             self.render_engine
-                                .render_frame(&mut frame, &last_layout, &mut out_writer)?;
+                                .render_frame(&mut frame, &last_layout, out_writer)?;
                         }
                     }
                 }
-                let (cur_term_w, cur_term_h) = terminal::size()?;
                 let current_pts = pipeline
                     .current_audio_pts()
                     .unwrap_or_else(|| self.clock.current_time());
-                self.render_osd(cur_term_w, cur_term_h, current_pts, &pipeline, &mut out_writer)?;
+                self.render_osd(avail_w, cur_term_h, current_pts, &pipeline, out_writer)?;
+                if self.playlist.visible {
+                    let sb = self.playlist.render_sidebar(
+                        cur_term_w,
+                        cur_term_h,
+                        path_str,
+                        &self.settings,
+                    );
+                    out_writer.write_all(sb.as_bytes())?;
+                }
                 out_writer.flush()?;
                 thread::sleep(Duration::from_millis(16));
                 continue;
             }
 
-            // 3. 终端窗口尺寸变更或模式切换响应
+            // 3. 终端窗口尺寸变更、分屏开关或模式切换响应
             let (cur_term_w, cur_term_h) = terminal::size()?;
+            let sidebar_w = self.playlist.sidebar_width(cur_term_w);
+            let avail_w = cur_term_w.saturating_sub(sidebar_w).max(20);
             let cur_video_h = match self.render_engine.current_mode() {
                 RenderMode::Kitty => cur_term_h,
                 _ => cur_term_h.saturating_sub(1).max(1),
             };
-            if mode_changed || cur_term_w != last_layout.term_w || cur_video_h != last_layout.term_h {
+            if mode_changed
+                || cur_term_w != last_term_w
+                || sidebar_w != last_sidebar_w
+                || cur_video_h != last_layout.term_h
+            {
+                if sidebar_w != last_sidebar_w {
+                    write!(out_writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                }
+                last_term_w = cur_term_w;
+                last_sidebar_w = sidebar_w;
                 let (new_layout, new_target_w, new_target_h) = self.calculate_contain_layout(
                     pipeline.source_width(),
                     pipeline.source_height(),
-                    cur_term_w,
+                    avail_w,
                     cur_video_h,
                 );
                 last_layout = new_layout;
@@ -168,7 +302,8 @@ impl App {
                     .last_seek_at
                     .map_or(false, |t| t.elapsed() < Duration::from_millis(600));
                 if !is_seeking && pipeline.is_eof() {
-                    self.running = false;
+                    reached_eof = true;
+                    break;
                 }
                 continue;
             };
@@ -196,9 +331,18 @@ impl App {
 
                 self.clock.record_rendered_frame();
                 self.render_engine
-                    .render_frame(&mut frame, &last_layout, &mut out_writer)?;
+                    .render_frame(&mut frame, &last_layout, out_writer)?;
 
-                self.render_osd(cur_term_w, cur_term_h, frame.pts, &pipeline, &mut out_writer)?;
+                self.render_osd(avail_w, cur_term_h, frame.pts, &pipeline, out_writer)?;
+                if self.playlist.visible {
+                    let sb = self.playlist.render_sidebar(
+                        cur_term_w,
+                        cur_term_h,
+                        path_str,
+                        &self.settings,
+                    );
+                    out_writer.write_all(sb.as_bytes())?;
+                }
                 out_writer.flush()?;
                 continue;
             }
@@ -248,9 +392,12 @@ impl App {
 
                     let deadline = Instant::now() + effective_dur;
                     while Instant::now() < deadline {
-                        let inner_mode_changed = self.handle_input_events(&pipeline, &mut out_writer)?;
+                        let inner_mode_changed =
+                            self.handle_input_events(&pipeline, path_str, out_writer)?;
                         if inner_mode_changed {
                             let (cw, ch) = terminal::size().unwrap_or((120, 40));
+                            let sw = self.playlist.sidebar_width(cw);
+                            let aw = cw.saturating_sub(sw).max(20);
                             let cvh = match self.render_engine.current_mode() {
                                 RenderMode::Kitty => ch,
                                 _ => ch.saturating_sub(1).max(1),
@@ -258,13 +405,17 @@ impl App {
                             let (nl, ntw, nth) = self.calculate_contain_layout(
                                 pipeline.source_width(),
                                 pipeline.source_height(),
-                                cw,
+                                aw,
                                 cvh,
                             );
                             last_layout = nl;
                             pipeline.set_target_resolution(ntw, nth);
                         }
-                        if !self.running || self.osd_state.paused || self.pending_seek_snap {
+                        if !self.running
+                            || self.osd_state.paused
+                            || self.pending_seek_snap
+                            || self.pending_switch.is_some()
+                        {
                             break;
                         }
                         let rem = deadline.saturating_duration_since(Instant::now());
@@ -278,7 +429,7 @@ impl App {
                 SyncDecision::Render => {}
             }
 
-            if !self.running {
+            if !self.running || self.pending_switch.is_some() {
                 break;
             }
             if self.pending_seek_snap {
@@ -287,17 +438,26 @@ impl App {
 
             self.clock.record_rendered_frame();
 
-            // 6. 渲染视频图像与 OSD 状态栏
+            // 6. 渲染视频图像、OSD 状态栏与右侧播放列表侧边栏
             self.render_engine
-                .render_frame(&mut frame, &last_layout, &mut out_writer)?;
+                .render_frame(&mut frame, &last_layout, out_writer)?;
 
             let current_pts = audio_pts.unwrap_or(frame.pts);
             final_pts = current_pts;
-            self.render_osd(cur_term_w, cur_term_h, current_pts, &pipeline, &mut out_writer)?;
+            self.render_osd(avail_w, cur_term_h, current_pts, &pipeline, out_writer)?;
+            if self.playlist.visible {
+                let sb = self.playlist.render_sidebar(
+                    cur_term_w,
+                    cur_term_h,
+                    path_str,
+                    &self.settings,
+                );
+                out_writer.write_all(sb.as_bytes())?;
+            }
             out_writer.flush()?;
         }
 
-        Ok((final_pts, duration))
+        Ok((final_pts, duration, reached_eof))
     }
 
     /// 严格遵循物理字符几何与 Contain 算法计算等比居中尺寸（自适应保留黑边，100% 杜绝裁切失真）
@@ -398,6 +558,11 @@ impl App {
                 let px_h = ((render_rows as u32 * 2) & !1).max(2);
                 (px_w, px_h)
             }
+            RenderMode::Braille => {
+                let px_w = ((render_cols as u32 * 2) & !1).max(2);
+                let px_h = ((render_rows as u32 * 4) & !3).max(4);
+                (px_w, px_h)
+            }
             RenderMode::Ascii => {
                 let px_w = (render_cols as u32 & !1).max(2);
                 let px_h = (render_rows as u32 & !1).max(2);
@@ -441,6 +606,7 @@ impl App {
     fn handle_input_events<W: Write>(
         &mut self,
         pipeline: &PlaybackPipeline,
+        current_url: &str,
         writer: &mut W,
     ) -> Result<bool> {
         let mut mode_changed = false;
@@ -451,6 +617,96 @@ impl App {
                 PlayerAction::Quit => {
                     self.running = false;
                     return Ok(false);
+                }
+                PlayerAction::BackOrClose => {
+                    if self.playlist.visible {
+                        self.playlist.visible = false;
+                    } else if self.osd_state.show_stats {
+                        self.osd_state.show_stats = false;
+                    } else if self.osd_state.active_popup.is_some() && !self.osd_state.paused {
+                        self.osd_state.active_popup = None;
+                    }
+                }
+                PlayerAction::TogglePlaylist => {
+                    let vis = self.playlist.toggle_visible();
+                    self.osd_state.trigger_notice(if vis {
+                        "📋 播放列表已打开"
+                    } else {
+                        "📋 播放列表已关闭"
+                    });
+                }
+                PlayerAction::PlaylistUp => {
+                    if self.playlist.visible {
+                        self.playlist.move_cursor(-1);
+                    }
+                }
+                PlayerAction::PlaylistDown => {
+                    if self.playlist.visible {
+                        self.playlist.move_cursor(1);
+                    }
+                }
+                PlayerAction::PlaylistTabPrev => {
+                    if self.playlist.visible {
+                        self.playlist.cycle_tab(false);
+                    }
+                }
+                PlayerAction::PlaylistTabNext => {
+                    if self.playlist.visible {
+                        self.playlist.cycle_tab(true);
+                    }
+                }
+                PlayerAction::PlaylistTabSelect(idx) => {
+                    if self.playlist.visible {
+                        self.playlist.switch_tab(PlaylistTab::from_index(idx));
+                    }
+                }
+                PlayerAction::PlaylistPlaySelected => {
+                    if self.playlist.visible {
+                        if let Some((_, entry)) = self.playlist.activate_selected() {
+                            self.pending_switch = Some(entry);
+                            return Ok(false);
+                        }
+                    }
+                }
+                PlayerAction::PlaylistRemoveSelected => {
+                    if self.playlist.visible {
+                        self.playlist.remove_selected();
+                    }
+                }
+                PlayerAction::ToggleFavorite => {
+                    let (target_url, target_title) = self.playlist.favorite_target(current_url);
+                    let added = FavoritesManager::toggle(&target_url, target_title.as_deref());
+                    self.playlist.refresh_caches();
+                    self.osd_state.trigger_notice(if added {
+                        "★ 已加入收藏夹"
+                    } else {
+                        "☆ 已移出收藏夹"
+                    });
+                }
+                PlayerAction::ToggleAutoNext => {
+                    self.settings.auto_next = !self.settings.auto_next;
+                    let _ = self.settings.save();
+                    self.osd_state.trigger_notice(if self.settings.auto_next {
+                        "🔁 自动连播: 开启"
+                    } else {
+                        "⏹ 自动连播: 关闭"
+                    });
+                }
+                PlayerAction::NextTrack => {
+                    if let Some((_, entry)) = self.playlist.step_track(1) {
+                        self.pending_switch = Some(entry);
+                        return Ok(false);
+                    } else {
+                        self.osd_state.trigger_notice("已是列表最后一集");
+                    }
+                }
+                PlayerAction::PrevTrack => {
+                    if let Some((_, entry)) = self.playlist.step_track(-1) {
+                        self.pending_switch = Some(entry);
+                        return Ok(false);
+                    } else {
+                        self.osd_state.trigger_notice("已是列表第一集");
+                    }
                 }
                 PlayerAction::TogglePause => {
                     self.osd_state.paused = !self.osd_state.paused;

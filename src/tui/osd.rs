@@ -40,6 +40,7 @@ pub enum OsdPopupKind {
         preset: ColorFilterPreset,
         hue_deg: Option<u16>,
     },
+    Notice(&'static str),
 }
 
 /// 瞬态浮层结构体（支持生命周期定时器与自动淡化）
@@ -201,6 +202,14 @@ impl OsdState {
         ));
     }
 
+    /// 触发通用短消息提示（1.5 秒自动淡出）
+    pub fn trigger_notice(&mut self, msg: &'static str) {
+        self.active_popup = Some(OsdPopup::new(
+            OsdPopupKind::Notice(msg),
+            Duration::from_millis(1500),
+        ));
+    }
+
     /// 切换详细统计面板
     pub fn toggle_stats(&mut self) {
         self.show_stats = !self.show_stats;
@@ -292,6 +301,10 @@ impl OsdState {
                 OsdPopupKind::Filter { preset, hue_deg } => {
                     self.render_filter_hud(&mut out, term_w, preset, hue_deg);
                 }
+                OsdPopupKind::Notice(msg) => {
+                    out.push_str(C_BAR_BG);
+                    let _ = write!(out, " {C_BADGE_BG}{C_CYAN} {msg} {C_RESET}{C_BAR_BG} ");
+                }
             },
         }
 
@@ -314,6 +327,7 @@ impl OsdState {
         let mode_desc = match self.mode {
             RenderMode::Kitty => "Kitty (GPU)",
             RenderMode::HalfBlock => "HalfBlock",
+            RenderMode::Braille => "Braille (2×4)",
             RenderMode::Ascii => "ASCII",
             _ => "Auto",
         };
@@ -484,6 +498,7 @@ impl OsdState {
         let desc = match mode {
             RenderMode::Kitty => "Kitty (GPU 原画直刷)",
             RenderMode::HalfBlock => "HalfBlock (24位真彩双像素半块)",
+            RenderMode::Braille => "Braille (2×4 超清真彩盲文点阵)",
             RenderMode::Ascii => "ASCII (黑客帝国复古字符)",
             _ => "自动侦测",
         };

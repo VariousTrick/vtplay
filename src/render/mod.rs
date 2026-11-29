@@ -1,5 +1,6 @@
 // 渲染系统核心门面与抽象 Trait
 pub mod ascii;
+pub mod braille;
 pub mod buffer;
 pub mod filter;
 pub mod halfblock;
@@ -8,6 +9,7 @@ pub mod kitty;
 use crate::config::RenderMode;
 use crate::error::Result;
 use crate::render::ascii::AsciiRenderer;
+use crate::render::braille::BrailleRenderer;
 use crate::render::buffer::RgbFrame;
 use crate::render::filter::{ColorFilter, ColorFilterPreset};
 use crate::render::halfblock::HalfBlockRenderer;
@@ -29,6 +31,7 @@ pub struct Layout {
 pub struct RenderEngine {
     current_mode: RenderMode,
     halfblock: HalfBlockRenderer,
+    braille: BrailleRenderer,
     ascii: AsciiRenderer,
     kitty: KittyRenderer,
     filter: ColorFilter,
@@ -45,6 +48,7 @@ impl RenderEngine {
         Self {
             current_mode: active_mode,
             halfblock: HalfBlockRenderer::new(),
+            braille: BrailleRenderer::new(),
             ascii: AsciiRenderer::new(),
             kitty: KittyRenderer::new(),
             filter: ColorFilter::new(filter_preset),
@@ -74,11 +78,12 @@ impl RenderEngine {
         RenderMode::HalfBlock
     }
 
-    /// 智能轮换下一渲染模式 (Kitty -> HalfBlock -> Ascii 循环)
+    /// 智能轮换下一渲染模式 (Kitty -> HalfBlock -> Braille -> Ascii 循环)
     pub fn cycle_mode(&mut self) -> RenderMode {
         self.current_mode = match self.current_mode {
             RenderMode::Kitty => RenderMode::HalfBlock,
-            RenderMode::HalfBlock => RenderMode::Ascii,
+            RenderMode::HalfBlock => RenderMode::Braille,
+            RenderMode::Braille => RenderMode::Ascii,
             RenderMode::Ascii => RenderMode::Kitty,
             _ => RenderMode::Kitty,
         };
@@ -113,6 +118,7 @@ impl RenderEngine {
         match self.current_mode {
             RenderMode::Kitty => self.kitty.render(frame, layout, writer),
             RenderMode::HalfBlock => self.halfblock.render(frame, layout, writer),
+            RenderMode::Braille => self.braille.render(frame, layout, writer),
             RenderMode::Ascii => self.ascii.render(frame, layout, writer),
             _ => self.halfblock.render(frame, layout, writer),
         }

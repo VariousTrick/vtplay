@@ -4,6 +4,8 @@ pub mod guard;
 pub mod history;
 pub mod launcher;
 pub mod osd;
+pub mod playlist;
+pub mod settings;
 
 pub use event::{drain_actions, PlayerAction};
 pub use guard::TerminalGuard;
@@ -12,3 +14,5 @@ pub use history::{HistoryItem, HistoryManager};
 #[allow(unused_imports)]
 pub use launcher::{LaunchTarget, Launcher};
 pub use osd::OsdState;
+pub use playlist::{PlaylistEntry, PlaylistState, PlaylistTab};
+pub use settings::{scan_dir_videos, AppSettings, FavoritesManager};

@@ -2,6 +2,8 @@
 use crate::error::Result;
 use crate::tui::guard::TerminalGuard;
 use crate::tui::history::{HistoryItem, HistoryManager};
+use crate::tui::playlist::PlaylistEntry;
+use crate::tui::settings::{is_video_file, scan_dir_videos, AppSettings};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use crossterm::terminal;
 use std::fs;
@@ -24,11 +26,26 @@ const MEDIA_EXTS: &[&str] = &[
     "m4a", "ogg", "opus",
 ];
 
-/// 启动目标定义
+/// 启动目标定义（支持单文件与多选顺序队列）
 #[derive(Debug, Clone)]
 pub struct LaunchTarget {
-    pub url_or_path: String,
-    pub start_pts: Option<f64>,
+    pub queue: Vec<PlaylistEntry>,
+    pub start_idx: usize,
+}
+
+impl LaunchTarget {
+    pub fn single(url_or_path: String, start_pts: Option<f64>) -> Self {
+        Self {
+            queue: vec![PlaylistEntry::from_path_or_url(url_or_path, start_pts)],
+            start_idx: 0,
+        }
+    }
+}
+
+enum KeyOutcome {
+    Continue,
+    Launch(LaunchTarget),
+    Quit,
 }
 
 /// 启动器子界面枚举
@@ -45,6 +62,7 @@ enum LauncherScreen {
         entries: Vec<DirEntryItem>,
         selected: usize,
         scroll: usize,
+        staged_queue: Vec<PathBuf>,
     },
     History {
         items: Vec<HistoryItem>,
@@ -64,6 +82,7 @@ struct DirEntryItem {
 
 pub struct Launcher {
     screen: LauncherScreen,
+    settings: AppSettings,
 }
 
 impl Default for Launcher {
@@ -76,6 +95,7 @@ impl Launcher {
     pub fn new() -> Self {
         Self {
             screen: LauncherScreen::MainMenu { selected: 0 },
+            settings: AppSettings::load(),
         }
     }
 
@@ -98,33 +118,38 @@ impl Launcher {
                     return Ok(None);
                 }
 
-                if let Some(target) = self.handle_key(key)? {
-                    return Ok(Some(target));
-                }
-
-                if let LauncherScreen::MainMenu { .. } = self.screen {
-                    if key.code == KeyCode::Char('q') || key.code == KeyCode::Esc {
-                        return Ok(None);
-                    }
+                match self.handle_key(key)? {
+                    KeyOutcome::Continue => {}
+                    KeyOutcome::Launch(target) => return Ok(Some(target)),
+                    KeyOutcome::Quit => return Ok(None),
                 }
             }
         }
     }
 
-    fn handle_key(&mut self, key: KeyEvent) -> Result<Option<LaunchTarget>> {
+    fn handle_key(&mut self, key: KeyEvent) -> Result<KeyOutcome> {
         match &mut self.screen {
             LauncherScreen::MainMenu { selected } => {
                 match key.code {
+                    KeyCode::Char('q') | KeyCode::Esc => return Ok(KeyOutcome::Quit),
                     KeyCode::Up | KeyCode::Char('k') => {
                         *selected = if *selected == 0 { 3 } else { *selected - 1 };
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
                         *selected = (*selected + 1) % 4;
                     }
+                    KeyCode::Char('a') => {
+                        self.settings.auto_next = !self.settings.auto_next;
+                        let _ = self.settings.save();
+                    }
+                    KeyCode::Char('s') => {
+                        self.settings.auto_scan_dir = !self.settings.auto_scan_dir;
+                        let _ = self.settings.save();
+                    }
                     KeyCode::Char('1') => return self.switch_screen(0),
                     KeyCode::Char('2') => return self.switch_screen(1),
                     KeyCode::Char('3') => return self.switch_screen(2),
-                    KeyCode::Char('4') => return Ok(None),
+                    KeyCode::Char('4') => return Ok(KeyOutcome::Quit),
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         let cur = *selected;
                         return self.switch_screen(cur);
@@ -142,10 +167,10 @@ impl Launcher {
                         if trimmed.is_empty() {
                             *err_msg = Some("请输入有效的媒体流 URL 或文件路径".into());
                         } else {
-                            return Ok(Some(LaunchTarget {
-                                url_or_path: trimmed.to_string(),
-                                start_pts: None,
-                            }));
+                            return Ok(KeyOutcome::Launch(LaunchTarget::single(
+                                trimmed.to_string(),
+                                None,
+                            )));
                         }
                     }
                     KeyCode::Backspace => {
@@ -168,6 +193,7 @@ impl Launcher {
                 entries,
                 selected,
                 scroll,
+                staged_queue,
             } => {
                 let count = entries.len();
                 match key.code {
@@ -194,6 +220,36 @@ impl Launcher {
                             }
                         }
                     }
+                    KeyCode::Char(' ') => {
+                        if count > 0 && *selected < count {
+                            let item = &entries[*selected];
+                            if !item.is_dir {
+                                if let Some(pos) = staged_queue.iter().position(|p| p == &item.path) {
+                                    staged_queue.remove(pos);
+                                } else {
+                                    staged_queue.push(item.path.clone());
+                                }
+                            }
+                        }
+                    }
+                    KeyCode::Char('a') => {
+                        let videos = scan_dir_videos(current_dir);
+                        for v in videos {
+                            if !staged_queue.contains(&v) {
+                                staged_queue.push(v);
+                            }
+                        }
+                    }
+                    KeyCode::Char('c') => {
+                        staged_queue.clear();
+                    }
+                    KeyCode::Char('p') if !staged_queue.is_empty() => {
+                        let queue = staged_queue
+                            .iter()
+                            .map(|p| PlaylistEntry::from_path_or_url(p.to_string_lossy().to_string(), None))
+                            .collect();
+                        return Ok(KeyOutcome::Launch(LaunchTarget { queue, start_idx: 0 }));
+                    }
                     KeyCode::Backspace | KeyCode::Left => {
                         if let Some(parent) = current_dir.parent() {
                             let parent_buf = parent.to_path_buf();
@@ -214,11 +270,34 @@ impl Launcher {
                                 *entries = new_entries;
                                 *selected = 0;
                                 *scroll = 0;
+                            } else if !staged_queue.is_empty() {
+                                let queue = staged_queue
+                                    .iter()
+                                    .map(|p| PlaylistEntry::from_path_or_url(p.to_string_lossy().to_string(), None))
+                                    .collect();
+                                return Ok(KeyOutcome::Launch(LaunchTarget { queue, start_idx: 0 }));
+                            } else if self.settings.auto_scan_dir && is_video_file(&item.path) {
+                                let siblings = scan_dir_videos(current_dir);
+                                if siblings.is_empty() {
+                                    return Ok(KeyOutcome::Launch(LaunchTarget::single(
+                                        item.path.to_string_lossy().to_string(),
+                                        None,
+                                    )));
+                                }
+                                let start_idx = siblings
+                                    .iter()
+                                    .position(|p| p == &item.path)
+                                    .unwrap_or(0);
+                                let queue = siblings
+                                    .into_iter()
+                                    .map(|p| PlaylistEntry::from_path_or_url(p.to_string_lossy().to_string(), None))
+                                    .collect();
+                                return Ok(KeyOutcome::Launch(LaunchTarget { queue, start_idx }));
                             } else {
-                                return Ok(Some(LaunchTarget {
-                                    url_or_path: item.path.to_string_lossy().to_string(),
-                                    start_pts: None,
-                                }));
+                                return Ok(KeyOutcome::Launch(LaunchTarget::single(
+                                    item.path.to_string_lossy().to_string(),
+                                    None,
+                                )));
                             }
                         }
                     }
@@ -258,10 +337,10 @@ impl Launcher {
                     KeyCode::Enter => {
                         if count > 0 && *selected < count {
                             let item = &items[*selected];
-                            return Ok(Some(LaunchTarget {
-                                url_or_path: item.url_or_path.clone(),
-                                start_pts: Some(item.last_pts),
-                            }));
+                            return Ok(KeyOutcome::Launch(LaunchTarget::single(
+                                item.url_or_path.clone(),
+                                Some(item.last_pts),
+                            )));
                         }
                     }
                     KeyCode::Char('d') | KeyCode::Delete => {
@@ -283,10 +362,10 @@ impl Launcher {
                 }
             }
         }
-        Ok(None)
+        Ok(KeyOutcome::Continue)
     }
 
-    fn switch_screen(&mut self, menu_idx: usize) -> Result<Option<LaunchTarget>> {
+    fn switch_screen(&mut self, menu_idx: usize) -> Result<KeyOutcome> {
         match menu_idx {
             0 => {
                 self.screen = LauncherScreen::NetworkInput {
@@ -302,6 +381,7 @@ impl Launcher {
                     entries,
                     selected: 0,
                     scroll: 0,
+                    staged_queue: Vec::new(),
                 };
             }
             2 => {
@@ -312,10 +392,10 @@ impl Launcher {
                     scroll: 0,
                 };
             }
-            3 => return Ok(None),
+            3 => return Ok(KeyOutcome::Quit),
             _ => {}
         }
-        Ok(None)
+        Ok(KeyOutcome::Continue)
     }
 
     fn read_directory(dir: &Path) -> Vec<DirEntryItem> {
@@ -398,8 +478,18 @@ impl Launcher {
                 entries,
                 selected,
                 scroll,
+                staged_queue,
             } => {
-                self.render_file_browser(out, current_dir, entries, *selected, *scroll, term_w, term_h)?;
+                self.render_file_browser(
+                    out,
+                    current_dir,
+                    entries,
+                    *selected,
+                    *scroll,
+                    staged_queue,
+                    term_w,
+                    term_h,
+                )?;
             }
             LauncherScreen::History {
                 items,
@@ -495,12 +585,19 @@ impl Launcher {
             wln!(out)?;
         }
 
+        let auto_next_lbl = if self.settings.auto_next { "\x1b[38;2;166;227;161;1m开\x1b[0m" } else { "\x1b[38;2;140;150;170m关\x1b[0m" };
+        let auto_scan_lbl = if self.settings.auto_scan_dir { "\x1b[38;2;166;227;161;1m开\x1b[0m" } else { "\x1b[38;2;140;150;170m关\x1b[0m" };
+        wln!(
+            out,
+            "  \x1b[38;2;140;150;170m播放设置:  [a] 自动连播: {auto_next_lbl}   \x1b[38;2;140;150;170m[s] 自动扫同目录: {auto_scan_lbl}\x1b[0m"
+        )?;
+
         let sep_len = (term_w as usize).clamp(35, 70);
         let sep: String = "─".repeat(sep_len);
         wln!(out, "  \x1b[38;2;80;90;110m{sep}\x1b[0m")?;
         wln!(
             out,
-            "  \x1b[38;2;130;140;160m快捷操作: [↑/↓ 或 j/k] 选择  [Enter] 确认  [1-4] 快捷跳转  [q/Esc] 退出\x1b[0m"
+            "  \x1b[38;2;130;140;160m快捷操作: [↑/↓ 或 j/k] 选择  [Enter] 确认  [1-4] 快捷跳转  [a/s] 切换设置  [q/Esc] 退出\x1b[0m"
         )?;
 
         Ok(())
@@ -567,14 +664,23 @@ impl Launcher {
         entries: &[DirEntryItem],
         selected: usize,
         scroll: usize,
+        staged_queue: &[PathBuf],
         term_w: u16,
         term_h: u16,
     ) -> Result<()> {
         wln!(out)?;
-        wln!(
-            out,
-            "  \x1b[38;2;0;215;215;1m📁 本地媒体文件浏览器\x1b[0m"
-        )?;
+        if staged_queue.is_empty() {
+            wln!(
+                out,
+                "  \x1b[38;2;0;215;215;1m📁 本地媒体文件浏览器\x1b[0m"
+            )?;
+        } else {
+            wln!(
+                out,
+                "  \x1b[38;2;0;215;215;1m📁 本地媒体文件浏览器\x1b[0m   \x1b[48;2;32;36;48;38;2;166;227;161;1m 已选队列: {} 个（按 p 或 Enter 顺序开播） \x1b[0m",
+                staged_queue.len()
+            )?;
+        }
         wln!(
             out,
             "  \x1b[38;2;140;150;170m当前路径: \x1b[38;2;246;193;119;1m{}\x1b[0m",
@@ -595,6 +701,16 @@ impl Launcher {
             for i in scroll..end {
                 let item = &entries[i];
                 let is_sel = i == selected;
+                let queue_pos = if !item.is_dir {
+                    staged_queue.iter().position(|p| p == &item.path)
+                } else {
+                    None
+                };
+                let badge = if let Some(idx) = queue_pos {
+                    format!("[✓{:>2}]", idx + 1)
+                } else {
+                    "     ".to_string()
+                };
 
                 let icon = if item.is_parent {
                     "📁"
@@ -604,7 +720,7 @@ impl Launcher {
                     "🎬"
                 };
 
-                let max_name_w = (term_w as usize).saturating_sub(26).clamp(16, 50);
+                let max_name_w = (term_w as usize).saturating_sub(32).clamp(16, 46);
                 let name_truncated = if item.name.chars().count() > max_name_w {
                     format!("{}...", item.name.chars().take(max_name_w - 3).collect::<String>())
                 } else {
@@ -614,21 +730,25 @@ impl Launcher {
                 if is_sel {
                     wln!(
                         out,
-                        "  \x1b[48;2;0;100;140;38;2;255;255;255;1m ▶ {} {:<max_name_w$} \x1b[0m \x1b[38;2;246;193;119m{:>8}\x1b[0m",
+                        "  \x1b[48;2;0;100;140;38;2;255;255;255;1m ▶ {} {} {:<max_name_w$} \x1b[0m \x1b[38;2;246;193;119m{:>8}\x1b[0m",
+                        badge,
                         icon,
                         name_truncated,
                         item.size_str,
                         max_name_w = max_name_w
                     )?;
                 } else {
-                    let color = if item.is_dir {
+                    let color = if queue_pos.is_some() {
+                        "\x1b[38;2;166;227;161;1m"
+                    } else if item.is_dir {
                         "\x1b[38;2;130;185;235m"
                     } else {
                         "\x1b[38;2;220;225;235m"
                     };
                     wln!(
                         out,
-                        "     {} {}{:<max_name_w$}\x1b[0m \x1b[38;2;130;140;155m{:>8}\x1b[0m",
+                        "     \x1b[38;2;166;227;161m{}\x1b[0m {} {}{:<max_name_w$}\x1b[0m \x1b[38;2;130;140;155m{:>8}\x1b[0m",
+                        badge,
                         icon,
                         color,
                         name_truncated,
@@ -640,12 +760,12 @@ impl Launcher {
         }
 
         wln!(out)?;
-        let sep_len = (term_w as usize).clamp(35, 70);
+        let sep_len = (term_w as usize).clamp(35, 78);
         let sep: String = "─".repeat(sep_len);
         wln!(out, "  \x1b[38;2;80;90;110m{sep}\x1b[0m")?;
         wln!(
             out,
-            "  \x1b[38;2;130;140;160m[↑/↓] 选择   [Enter] 打开目录/播放   [Backspace/←] 返回上级   [Esc] 返回菜单\x1b[0m"
+            "  \x1b[38;2;130;140;160m[↑/↓] 移动  [Space] 多选排序  [a] 整目录加入  [c] 清空队列  [Enter/p] 播放  [Backspace/←] 上级  [Esc] 主菜单\x1b[0m"
         )?;
 
         Ok(())

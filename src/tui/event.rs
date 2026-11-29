@@ -22,6 +22,28 @@ pub enum PlayerAction {
     AdjustFilterHue(i16),
     /// 切换 OSD 信息显示
     ToggleOsd,
+    /// Esc 分层退回/关闭浮层（若无浮层则忽略，避免误退）
+    BackOrClose,
+    /// 开关右侧分屏播放列表
+    TogglePlaylist,
+    /// 播放列表光标上移 / 下移 (Shift+↑/↓ 或 k/j)
+    PlaylistUp,
+    PlaylistDown,
+    /// 播放列表 Tab 上一栏 / 下一栏 / 直达指定栏 (Shift+←/→ 或 1/2/3)
+    PlaylistTabPrev,
+    PlaylistTabNext,
+    PlaylistTabSelect(usize),
+    /// 播放列表确认播放当前光标选中项 (Enter)
+    PlaylistPlaySelected,
+    /// 从当前列表/收藏夹移除选中项 (Delete/Backspace)
+    PlaylistRemoveSelected,
+    /// 收藏/取消收藏当前或选中视频 (f)
+    ToggleFavorite,
+    /// 切换自动连播下一集开关 (a)
+    ToggleAutoNext,
+    /// 盲切下一集 / 上一集 (> / <)
+    NextTrack,
+    PrevTrack,
     /// 退出播放
     Quit,
     /// 无需响应的按键
@@ -59,13 +81,32 @@ fn map_key_to_action(key: KeyEvent) -> PlayerAction {
         return PlayerAction::Quit;
     }
 
+    let has_shift = key.modifiers.contains(KeyModifiers::SHIFT);
+
     match key.code {
-        KeyCode::Char('q') | KeyCode::Esc => PlayerAction::Quit,
+        KeyCode::Char('q') => PlayerAction::Quit,
+        KeyCode::Esc => PlayerAction::BackOrClose,
         KeyCode::Char(' ') => PlayerAction::TogglePause,
+        KeyCode::Right if has_shift => PlayerAction::PlaylistTabNext,
+        KeyCode::Left if has_shift => PlayerAction::PlaylistTabPrev,
+        KeyCode::Up if has_shift => PlayerAction::PlaylistUp,
+        KeyCode::Down if has_shift => PlayerAction::PlaylistDown,
         KeyCode::Right => PlayerAction::Seek(5),
         KeyCode::Left => PlayerAction::Seek(-5),
         KeyCode::Up => PlayerAction::Seek(60),
         KeyCode::Down => PlayerAction::Seek(-60),
+        KeyCode::Char('k') => PlayerAction::PlaylistUp,
+        KeyCode::Char('j') => PlayerAction::PlaylistDown,
+        KeyCode::Char('p') => PlayerAction::TogglePlaylist,
+        KeyCode::Char('1') => PlayerAction::PlaylistTabSelect(0),
+        KeyCode::Char('2') => PlayerAction::PlaylistTabSelect(1),
+        KeyCode::Char('3') => PlayerAction::PlaylistTabSelect(2),
+        KeyCode::Enter => PlayerAction::PlaylistPlaySelected,
+        KeyCode::Delete | KeyCode::Backspace => PlayerAction::PlaylistRemoveSelected,
+        KeyCode::Char('f') => PlayerAction::ToggleFavorite,
+        KeyCode::Char('a') => PlayerAction::ToggleAutoNext,
+        KeyCode::Char('>') | KeyCode::Char('.') => PlayerAction::NextTrack,
+        KeyCode::Char('<') | KeyCode::Char(',') => PlayerAction::PrevTrack,
         KeyCode::Char('l') => PlayerAction::Seek(10),
         KeyCode::Char('h') => PlayerAction::Seek(-10),
         KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('0') => PlayerAction::AdjustVolume(0.05),

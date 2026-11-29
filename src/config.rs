@@ -15,6 +15,8 @@ pub enum RenderMode {
     Sixel,
     /// 24位真彩色半块字符模式（▀，上下双像素，兼容性最高）
     HalfBlock,
+    /// 24位真彩色盲文点阵模式（2×4 超清字符，分辨率为 HalfBlock 的 4 倍）
+    Braille,
     /// 经典 ASCII 字符灰度梯度模式（黑客帝国复古风）
     Ascii,
 }

@@ -13,7 +13,7 @@ use clap::Parser;
 use config::Config;
 use std::path::PathBuf;
 use std::process;
-use tui::{HistoryManager, Launcher};
+use tui::{scan_dir_videos, AppSettings, Launcher, PlaylistEntry};
 
 fn main() {
     let config = Config::parse();
@@ -29,21 +29,17 @@ fn main() {
     }
 
     if let Some(file) = &config.file {
-        // 命令行显式指定文件/URL，直接启动播放
-        let url_or_path = file.to_string_lossy().to_string();
-        play_stream(config, &url_or_path);
+        // 命令行显式指定文件/目录/URL：按设置决定是否扫描目录或同目录兄弟视频
+        let settings = AppSettings::load();
+        let (queue, start_idx) = build_cli_playlist(file, config.start, settings.auto_scan_dir);
+        play_queue(config, queue, start_idx);
     } else {
         // 未指定参数：进入交互式 TUI 启动器菜单
         let mut launcher = Launcher::new();
         loop {
             match launcher.run() {
                 Ok(Some(target)) => {
-                    let mut run_cfg = config.clone();
-                    run_cfg.file = Some(PathBuf::from(&target.url_or_path));
-                    if let Some(pts) = target.start_pts {
-                        run_cfg.start = Some(pts);
-                    }
-                    play_stream(run_cfg, &target.url_or_path);
+                    play_queue(config.clone(), target.queue, target.start_idx);
                 }
                 Ok(None) => {
                     // 用户选择退出
@@ -58,15 +54,62 @@ fn main() {
     }
 }
 
-fn play_stream(config: Config, url_or_path: &str) {
-    let mut app = App::new(config);
-    match app.run() {
-        Ok((last_pts, duration)) => {
-            HistoryManager::record(url_or_path, last_pts, duration);
+fn build_cli_playlist(
+    file: &PathBuf,
+    start_pts: Option<f64>,
+    auto_scan_dir: bool,
+) -> (Vec<PlaylistEntry>, usize) {
+    let url_or_path = file.to_string_lossy().to_string();
+    let is_network = url_or_path.starts_with("http://")
+        || url_or_path.starts_with("https://")
+        || url_or_path.starts_with("rtsp://")
+        || url_or_path.starts_with("rtmp://");
+
+    if !is_network && file.is_dir() {
+        let videos = scan_dir_videos(file);
+        if !videos.is_empty() {
+            let queue = videos
+                .into_iter()
+                .map(|p| PlaylistEntry::from_path_or_url(p.to_string_lossy().to_string(), None))
+                .collect();
+            return (queue, 0);
         }
-        Err(err) => {
-            log::error!("播放器运行致命错误: {err}");
-            eprintln!("\x1b[31;1m[termpv 运行错误]\x1b[0m {err}");
+    }
+
+    if !is_network && auto_scan_dir {
+        if let Some(parent) = file.parent() {
+            let siblings = scan_dir_videos(parent);
+            if !siblings.is_empty() {
+                let canon = file.canonicalize().ok();
+                let start_idx = siblings
+                    .iter()
+                    .position(|p| {
+                        p == file || (canon.is_some() && p.canonicalize().ok() == canon)
+                    })
+                    .unwrap_or(0);
+                let queue: Vec<PlaylistEntry> = siblings
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let pts = if i == start_idx { start_pts } else { None };
+                        PlaylistEntry::from_path_or_url(p.to_string_lossy().to_string(), pts)
+                    })
+                    .collect();
+                return (queue, start_idx);
+            }
         }
+    }
+
+    (
+        vec![PlaylistEntry::from_path_or_url(url_or_path, start_pts)],
+        0,
+    )
+}
+
+fn play_queue(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) {
+    let mut app = App::with_playlist(config, queue, start_idx);
+    if let Err(err) = app.run() {
+        log::error!("播放器运行致命错误: {err}");
+        eprintln!("\x1b[31;1m[termpv 运行错误]\x1b[0m {err}");
     }
 }
