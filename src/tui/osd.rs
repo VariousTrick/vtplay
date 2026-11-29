@@ -3,7 +3,8 @@
 // 平时 100% 纯净无干扰，按键即时单行反馈，关闭/超时彻底擦除，绝不留多行残影
 use crate::config::RenderMode;
 use crate::render::filter::ColorFilterPreset;
-use crate::tui::pixel_osd::PixelFontRenderer;
+use crate::tui::pixel_osd::{OsdPosition, PixelFontRenderer};
+use crate::tui::settings::ColorTheme;
 use std::fmt::Write as FmtWrite;
 use std::time::{Duration, Instant};
 
@@ -85,8 +86,16 @@ pub struct OsdState {
     pub dropped_frames: u64,
     pub buffered_secs: f64,
     pub buffered_bytes: usize,
+    pub media_name: String,
+    pub source_width: u32,
+    pub source_height: u32,
+    pub sample_rate: u32,
+    pub channels: u16,
 
-    /// 是否开启常驻详细诊断面板（按 Tab 或 o 键呼出）
+    /// 是否开启底部轻量观影控制条（按 Tab 键呼出）
+    pub show_bottom_bar: bool,
+
+    /// 是否开启左上角详细诊断面板（按 o 键呼出，500ms 节流刷新）
     pub show_stats: bool,
 
     /// 是否开启快捷键帮助浮层（按 ? 或 F1 键呼出）
@@ -115,14 +124,20 @@ pub struct OsdState {
 
     /// 可配置 OSD 外观参数（从 config.toml 同步）
     pub osd_font_size: f32,
+    pub osd_position: OsdPosition,
     pub osd_bar: bool,
+    pub osd_seek_percent: bool,
+    pub colors: ColorTheme,
     pub cell_px: (u16, u16),
 
-    /// 视频区右上角 Toast 是否可见，以及是否刚擦除（供字符模式暂停重绘）
+    /// 视频区 Toast 与左上角诊断面板渲染状态
     toast_visible: bool,
     toast_kitty_active: bool,
     last_toast_key: String,
     pub just_cleared_toast: bool,
+    diag_visible: bool,
+    diag_lines_rendered: u16,
+    last_diag_draw: Option<Instant>,
 }
 
 impl Default for OsdState {
@@ -138,6 +153,12 @@ impl Default for OsdState {
             dropped_frames: 0,
             buffered_secs: 0.0,
             buffered_bytes: 0,
+            media_name: String::new(),
+            source_width: 0,
+            source_height: 0,
+            sample_rate: 48000,
+            channels: 2,
+            show_bottom_bar: false,
             show_stats: false,
             show_help: false,
             filter_label: None,
@@ -148,12 +169,18 @@ impl Default for OsdState {
             last_rendered_row: 0,
             lines_to_clear: 0,
             osd_font_size: 28.0,
+            osd_position: OsdPosition::TopLeft,
             osd_bar: true,
+            osd_seek_percent: true,
+            colors: ColorTheme::default(),
             cell_px: (10, 20),
             toast_visible: false,
             toast_kitty_active: false,
             last_toast_key: String::new(),
             just_cleared_toast: false,
+            diag_visible: false,
+            diag_lines_rendered: 0,
+            last_diag_draw: None,
         }
     }
 }
@@ -161,32 +188,10 @@ impl Default for OsdState {
 impl OsdState {
     pub fn new(mode: RenderMode, volume: f32, muted: bool) -> Self {
         Self {
-            paused: false,
-            current_secs: 0.0,
-            total_secs: 0.0,
+            mode,
             volume,
             muted,
-            mode,
-            fps: 0.0,
-            dropped_frames: 0,
-            buffered_secs: 0.0,
-            buffered_bytes: 0,
-            show_stats: false,
-            show_help: false,
-            filter_label: None,
-            speed: 1.0,
-            ab_loop: (None, None),
-            active_popup: None,
-            is_visible: false,
-            last_rendered_row: 0,
-            lines_to_clear: 0,
-            osd_font_size: 28.0,
-            osd_bar: true,
-            cell_px: (10, 20),
-            toast_visible: false,
-            toast_kitty_active: false,
-            last_toast_key: String::new(),
-            just_cleared_toast: false,
+            ..Self::default()
         }
     }
 
@@ -276,9 +281,17 @@ impl OsdState {
         self.last_toast_key.clear();
     }
 
-    /// 切换详细统计面板
+    /// 切换左上角详细诊断面板 (o)
     pub fn toggle_stats(&mut self) {
         self.show_stats = !self.show_stats;
+        if self.show_stats {
+            self.last_diag_draw = None;
+        }
+    }
+
+    /// 切换底部轻量观影控制条 (Tab)
+    pub fn toggle_bottom_bar(&mut self) {
+        self.show_bottom_bar = !self.show_bottom_bar;
     }
 
     /// 核心渲染生成器（兼容无像素字体场景及单元测试）
@@ -310,14 +323,15 @@ impl OsdState {
 
         let active_toast = self.active_popup.as_ref().map(|p| p.kind);
         let is_seek = matches!(active_toast, Some(OsdPopupKind::Seek { .. }));
-        let show_bottom = self.show_stats || self.paused || (self.osd_bar && is_seek);
+        let show_bottom = self.show_bottom_bar || self.paused || (self.osd_bar && is_seek);
 
         // 2. 无任何通道需要显示：若上一帧可见则发出精准擦除序列并清理 Kitty 图层
-        if !show_bottom && active_toast.is_none() {
+        if !show_bottom && active_toast.is_none() && !self.show_stats {
             if self.is_visible
                 || self.lines_to_clear > 0
                 || self.toast_visible
                 || self.toast_kitty_active
+                || self.diag_visible
             {
                 let mut clear_seq = String::with_capacity(128);
                 if self.toast_kitty_active {
@@ -337,6 +351,12 @@ impl OsdState {
                     self.toast_visible = false;
                     self.just_cleared_toast = true;
                 }
+                if self.diag_visible {
+                    clear_diag_lines(&mut clear_seq, self.diag_lines_rendered);
+                    self.diag_visible = false;
+                    self.diag_lines_rendered = 0;
+                    self.just_cleared_toast = true;
+                }
                 self.is_visible = false;
                 self.lines_to_clear = 0;
                 return Some(clear_seq);
@@ -346,7 +366,7 @@ impl OsdState {
 
         let mut out = String::with_capacity(1024);
 
-        // 3. 底部通道渲染（全透明无遮罩无死黑条）
+        // 3. 底部通道渲染（Tab 轻量状态栏 / 暂停 / 进度条，全透明无死黑条）
         if show_bottom {
             self.is_visible = true;
             self.lines_to_clear = 1;
@@ -357,7 +377,7 @@ impl OsdState {
             self.last_rendered_row = term_h;
             let _ = write!(out, "{C_RESET}\x1b[{term_h};1H\x1b[2K");
 
-            if self.show_stats {
+            if self.show_bottom_bar {
                 self.render_stats_hud(&mut out, term_w);
             } else {
                 self.render_pause_hud(&mut out, term_w);
@@ -368,19 +388,51 @@ impl OsdState {
             self.lines_to_clear = 0;
         }
 
-        // 4. 视频区右上角 Toast 通道渲染（无死黑背景框；Kitty 优先用可调字号像素字体，其余自动回退透明文本）
+        // 4. 左上角详细诊断面板 (o 键，500ms 节流刷新，零额外光栅化开销)
+        if self.show_stats {
+            let should_draw = !self.diag_visible
+                || self
+                    .last_diag_draw
+                    .map_or(true, |t| t.elapsed() >= Duration::from_millis(500));
+            if should_draw {
+                let lines = self.render_diag_overlay(&mut out, term_w, term_h);
+                self.diag_visible = true;
+                self.diag_lines_rendered = lines;
+                self.last_diag_draw = Some(Instant::now());
+            }
+        } else if self.diag_visible {
+            clear_diag_lines(&mut out, self.diag_lines_rendered);
+            self.diag_visible = false;
+            self.diag_lines_rendered = 0;
+            self.just_cleared_toast = true;
+        }
+
+        // 5. 视频区左上角/右上角 Toast 通道渲染（默认白色描边字；若左上角正显示诊断面板则自动避让到右上角）
         if let Some(toast_kind) = active_toast {
+            let effective_pos = if self.show_stats && self.osd_position == OsdPosition::TopLeft {
+                OsdPosition::TopRight
+            } else {
+                self.osd_position
+            };
             let mut rendered_pixel = false;
             if self.mode == RenderMode::Kitty {
                 if let Some(pf) = pixel_font {
                     let (plain_text, rgb) = self.toast_plain_and_color(toast_kind);
-                    let key = format!("{plain_text}|{term_w}|{:.1}", self.osd_font_size);
+                    let key = format!(
+                        "{plain_text}|{term_w}|{:.1}|{}|{:02x}{:02x}{:02x}",
+                        self.osd_font_size,
+                        effective_pos.as_str(),
+                        rgb[0],
+                        rgb[1],
+                        rgb[2]
+                    );
                     if !self.toast_kitty_active || self.last_toast_key != key {
                         if let Some(seq) = pf.render_toast_kitty(
                             KITTY_TOAST_ID,
                             &plain_text,
                             self.osd_font_size,
                             rgb,
+                            effective_pos,
                             term_w,
                             self.cell_px,
                         ) {
@@ -408,8 +460,14 @@ impl OsdState {
                 self.toast_visible = true;
                 let pill = self.format_toast_pill(toast_kind);
                 let vis = visible_len(&pill);
-                let col = term_w.saturating_sub(vis as u16 + 1).max(1);
-                let _ = write!(out, "{C_RESET}\x1b[2;1H\x1b[2K\x1b[2;{col}H{pill}");
+                let col = match effective_pos {
+                    OsdPosition::TopLeft => 2,
+                    OsdPosition::TopRight => term_w.saturating_sub(vis as u16 + 1).max(1),
+                };
+                if !self.show_stats {
+                    let _ = write!(out, "{C_RESET}\x1b[2;1H\x1b[2K");
+                }
+                let _ = write!(out, "{C_RESET}\x1b[2;{col}H{pill}");
             }
         } else {
             if self.toast_kitty_active {
@@ -418,7 +476,9 @@ impl OsdState {
                 self.last_toast_key.clear();
             }
             if self.toast_visible {
-                let _ = write!(out, "{C_RESET}\x1b[2;1H\x1b[2K");
+                if !self.show_stats {
+                    let _ = write!(out, "{C_RESET}\x1b[2;1H\x1b[2K");
+                }
                 self.toast_visible = false;
                 self.just_cleared_toast = true;
             }
@@ -428,7 +488,7 @@ impl OsdState {
         Some(out)
     }
 
-    /// 渲染 Tab 单行极简状态栏（对齐 mpv 状态行，清晰克制优雅）
+    /// 渲染 Tab 轻量观影状态栏（移除多余的左下角 termpv 标识，聚焦模式/音量/色彩/倍速/进度）
     fn render_stats_hud(&self, out: &mut String, term_w: u16) {
         let cur = format_duration(self.current_secs);
         let tot = format_duration(self.total_secs);
@@ -438,10 +498,16 @@ impl OsdState {
             0
         };
 
+        let c_text = ColorTheme::ansi_fg(&self.colors.text, "#e6ebf5");
+        let c_prog = ColorTheme::ansi_fg(&self.colors.progress, "#89dceb");
+        let c_vol = ColorTheme::ansi_fg(&self.colors.volume, "#fab387");
+        let c_spd = ColorTheme::ansi_fg(&self.colors.speed, "#89dceb");
+        let c_flt = ColorTheme::ansi_fg(&self.colors.filter, "#fab387");
+
         let mode_desc = match self.mode {
-            RenderMode::Kitty => "Kitty (GPU)",
+            RenderMode::Kitty => "Kitty",
             RenderMode::HalfBlock => "HalfBlock",
-            RenderMode::Braille => "Braille (2×4)",
+            RenderMode::Braille => "Braille",
             RenderMode::Ascii => "ASCII",
             _ => "Auto",
         };
@@ -450,32 +516,26 @@ impl OsdState {
         let vol_str = if self.muted {
             format!("{C_RED}🔇 Muted{C_RESET}")
         } else {
-            format!("{C_PEACH}🔊 {vol_pct}%{C_RESET}")
+            format!("{c_vol}🔊 {vol_pct}%{C_RESET}")
         };
 
-        let drop_str = if self.dropped_frames > 0 {
-            format!(" {C_RED}({} drop){C_RESET}", self.dropped_frames)
+        let filter_str = self
+            .filter_label
+            .map(|l| format!(" {C_TEXT_DIM}│{C_RESET} {c_flt}{l}{C_RESET}"))
+            .unwrap_or_default();
+        let speed_str = if (self.speed - 1.0).abs() > 0.01 {
+            format!(" {C_TEXT_DIM}│{C_RESET} {c_spd}{:.2}x{C_RESET}", self.speed)
         } else {
             String::new()
         };
 
-        let cache_str = if self.buffered_secs > 0.05 {
-            let mb = (self.buffered_bytes as f64) / (1024.0 * 1024.0);
-            if mb >= 1.0 {
-                format!(" {C_TEXT_DIM}│{C_RESET} {C_CYAN}📥 {:.1}s ({:.0}MB){C_RESET}", self.buffered_secs, mb)
-            } else {
-                format!(" {C_TEXT_DIM}│{C_RESET} {C_CYAN}📥 {:.1}s{C_RESET}", self.buffered_secs)
-            }
-        } else {
-            String::new()
-        };
-
-        let left_text = format!(" {C_CYAN}termpv{C_RESET}  {C_TEXT_MAIN}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} ");
-        let right_text = format!(" {C_TEXT_DIM}({pct}%) {C_TEXT_DIM}│{C_RESET} {C_GREEN}{:.1} FPS{C_RESET}{drop_str}{cache_str} {C_TEXT_DIM}│{C_RESET} {C_PURPLE}{mode_desc}{C_RESET} {C_TEXT_DIM}│{C_RESET} {vol_str} ", self.fps);
+        let left_text = format!(" {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {C_TEXT_DIM}({pct}%){C_RESET} ");
+        let right_text = format!(
+            " {C_PURPLE}{mode_desc}{C_RESET} {C_TEXT_DIM}│{C_RESET} {C_TEXT_MUTED}S/W{C_RESET}{filter_str}{speed_str} {C_TEXT_DIM}│{C_RESET} {vol_str} "
+        );
         let needed_len = visible_len(&left_text) + visible_len(&right_text) + 2;
 
         if (term_w as usize) >= needed_len + 8 {
-            // 宽屏模式：空间充裕时完整呈现三段式迷你进度轨
             let rail_len = (term_w as usize).saturating_sub(needed_len);
             out.push_str(&left_text);
             render_rail_ab(
@@ -484,29 +544,69 @@ impl OsdState {
                 self.current_secs,
                 self.buffered_secs,
                 self.total_secs,
-                C_CYAN,
+                &c_prog,
                 self.ab_loop,
             );
             out.push(' ');
             out.push_str(&right_text);
-        } else if term_w >= 75 {
-            let _ = write!(
-                out,
-                " {C_CYAN}termpv{C_RESET}  {C_TEXT_MAIN}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {C_TEXT_DIM}({pct}%) {C_TEXT_DIM}│{C_RESET} {C_GREEN}{:.1} FPS{C_RESET}{drop_str}{cache_str} {C_TEXT_DIM}│{C_RESET} {C_PURPLE}{mode_desc}{C_RESET} {C_TEXT_DIM}│{C_RESET} {vol_str} ",
-                self.fps
-            );
-        } else if term_w >= 50 {
-            let _ = write!(
-                out,
-                " {C_TEXT_MAIN}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot}{cache_str} {C_TEXT_DIM}│{C_RESET} {C_GREEN}{:.1} FPS{C_RESET} {C_TEXT_DIM}│{C_RESET} {vol_str} ",
-                self.fps
-            );
+        } else if term_w >= 60 {
+            out.push_str(&left_text);
+            out.push_str(&right_text);
         } else {
-            let _ = write!(
-                out,
-                " {C_TEXT_MAIN}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {vol_str} "
-            );
+            let _ = write!(out, " {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {vol_str} ");
         }
+    }
+
+    /// 渲染左上角详细诊断信息面板（按 o 键呼出，对齐 mpv stats 信息结构，500ms 节流）
+    fn render_diag_overlay(&self, out: &mut String, term_w: u16, term_h: u16) -> u16 {
+        let mode_desc = match self.mode {
+            RenderMode::Kitty => "Kitty (GPU)",
+            RenderMode::HalfBlock => "HalfBlock",
+            RenderMode::Braille => "Braille (2×4)",
+            RenderMode::Ascii => "ASCII",
+            _ => "Auto",
+        };
+        let mb = (self.buffered_bytes as f64) / (1024.0 * 1024.0);
+        let cur = format_duration(self.current_secs);
+        let tot = format_duration(self.total_secs);
+        let vol_pct = (self.volume * 100.0).round() as u32;
+        let file_name = if self.media_name.is_empty() {
+            "-"
+        } else {
+            &self.media_name
+        };
+
+        let lines = [
+            format!("File: {file_name}"),
+            format!("Pos: {cur} / {tot}   Cache: {:.1}s ({mb:.1} MiB)", self.buffered_secs),
+            format!(
+                "Display: {mode_desc}   FPS: {:.1}   Dropped: {}",
+                self.fps, self.dropped_frames
+            ),
+            format!(
+                "Video: {}x{}   Decode: S/W   Filter: {}",
+                self.source_width,
+                self.source_height,
+                self.filter_label.unwrap_or("原画")
+            ),
+            format!(
+                "Audio: {}Hz {}ch   Vol: {}%   Speed: {:.2}x",
+                self.sample_rate, self.channels, vol_pct, self.speed
+            ),
+        ];
+
+        let max_w = (term_w as usize).saturating_sub(4);
+        let mut rendered = 0u16;
+        for (idx, line) in lines.iter().enumerate() {
+            let row = 2 + idx as u16;
+            if row >= term_h {
+                break;
+            }
+            let clipped: String = line.chars().take(max_w).collect();
+            let _ = write!(out, "\x1b[{row};1H\x1b[2K\x1b[{row};2H{C_TEXT_MAIN}{clipped}{C_RESET}");
+            rendered += 1;
+        }
+        rendered
     }
 
     /// 渲染透明底部时间轴（无死黑通栏；仅当处于暂停或非默认状态时展示轻量微标）
@@ -514,21 +614,28 @@ impl OsdState {
         let cur = format_duration(self.current_secs);
         let tot = format_duration(self.total_secs);
 
+        let c_flt = ColorTheme::ansi_fg(&self.colors.filter, "#fab387");
+        let c_spd = ColorTheme::ansi_fg(&self.colors.speed, "#89dceb");
+        let c_ab = ColorTheme::ansi_fg(&self.colors.ab_loop, "#a6e3a1");
+        let c_pause = ColorTheme::ansi_fg(&self.colors.pause, "#f9e2af");
+        let c_prog = ColorTheme::ansi_fg(&self.colors.progress, "#89dceb");
+        let c_text = ColorTheme::ansi_fg(&self.colors.text, "#e6ebf5");
+
         let mut extra = String::new();
         let mut extra_len = 0usize;
         if let Some(lbl) = self.filter_label {
-            let tag = format!(" {C_PEACH}[{lbl}]{C_RESET}");
+            let tag = format!(" {c_flt}[{lbl}]{C_RESET}");
             extra_len += visible_len(&tag);
             extra.push_str(&tag);
         }
         if (self.speed - 1.0).abs() > 0.01 {
-            let tag = format!(" {C_CYAN}[{:.2}x]{C_RESET}", self.speed);
+            let tag = format!(" {c_spd}[{:.2}x]{C_RESET}", self.speed);
             extra_len += visible_len(&tag);
             extra.push_str(&tag);
         }
         if let (Some(a), Some(b)) = self.ab_loop {
             let tag = format!(
-                " {C_GREEN}[A-B {}~{}]{C_RESET}",
+                " {c_ab}[A-B {}~{}]{C_RESET}",
                 format_duration(a),
                 format_duration(b)
             );
@@ -550,15 +657,15 @@ impl OsdState {
 
         let (left, left_visible_len, rail_color) = if self.paused {
             (
-                format!(" {C_YELLOW}⏸ PAUSED{C_RESET}  {C_TEXT_MAIN}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot}{C_RESET}  "),
+                format!(" {c_pause}⏸ PAUSED{C_RESET}  {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot}{C_RESET}  "),
                 10 + 2 + cur.len() + 1 + tot.len() + 2,
-                C_YELLOW,
+                c_pause.as_str(),
             )
         } else {
             (
-                format!(" {C_CYAN}{cur}{C_RESET} {C_TEXT_DIM}/{C_RESET} {C_TEXT_MUTED}{tot}{C_RESET}  "),
+                format!(" {c_prog}{cur}{C_RESET} {C_TEXT_DIM}/{C_RESET} {C_TEXT_MUTED}{tot}{C_RESET}  "),
                 1 + cur.len() + 3 + tot.len() + 2,
-                C_CYAN,
+                c_prog.as_str(),
             )
         };
 
@@ -584,32 +691,35 @@ impl OsdState {
         }
     }
 
-    /// 生成纯文本 Toast 内容与 RGB 配色（供 Kitty 真像素矢量渲染使用，无任何黑底框）
+    /// 生成纯文本 Toast 内容与 RGB 配色（默认纯净白色，可在 [colors] 自定义，无任何黑底框）
     fn toast_plain_and_color(&self, kind: OsdPopupKind) -> (String, [u8; 3]) {
-        match kind {
+        let default_toast = ColorTheme::parse_hex_rgb(&self.colors.toast).unwrap_or([230, 235, 245]);
+        let text = match kind {
             OsdPopupKind::Seek { delta_secs } => {
                 let cur = format_duration(self.current_secs);
-                if delta_secs >= 0 {
-                    (format!("▶▶ +{delta_secs}s  {cur}"), [166, 227, 161])
+                let sign = if delta_secs >= 0 { "▶▶ +" } else { "◀◀ " };
+                if self.osd_seek_percent && self.total_secs > 0.0 {
+                    let pct = ((self.current_secs / self.total_secs) * 100.0).clamp(0.0, 100.0).round() as u32;
+                    format!("{sign}{delta_secs}s  {cur} ({pct}%)")
                 } else {
-                    (format!("◀◀ {delta_secs}s  {cur}"), [243, 139, 168])
+                    format!("{sign}{delta_secs}s  {cur}")
                 }
             }
             OsdPopupKind::Volume { delta } => {
                 let vol_pct = (self.volume * 100.0).round() as u32;
                 let dp = (delta.abs() * 100.0).round() as u32;
                 let arrow = if delta >= 0.0 { "+" } else { "-" };
-                (format!("Vol {vol_pct}% ({arrow}{dp}%)"), [250, 179, 135])
+                format!("Vol {vol_pct}% ({arrow}{dp}%)")
             }
             OsdPopupKind::Mute { muted } => {
                 if muted {
-                    ("Muted".to_string(), [243, 139, 168])
+                    "Muted".to_string()
                 } else {
                     let pct = (self.volume * 100.0).round() as u32;
-                    (format!("Vol {pct}%"), [166, 227, 161])
+                    format!("Vol {pct}%")
                 }
             }
-            OsdPopupKind::Resume => ("▶ PLAYING".to_string(), [166, 227, 161]),
+            OsdPopupKind::Resume => "▶ PLAYING".to_string(),
             OsdPopupKind::Mode(mode) => {
                 let desc = match mode {
                     RenderMode::Kitty => "Kitty GPU",
@@ -618,91 +728,34 @@ impl OsdState {
                     RenderMode::Ascii => "ASCII",
                     _ => "Auto",
                 };
-                (format!("Mode: {desc}"), [180, 190, 254])
+                format!("Mode: {desc}")
             }
             OsdPopupKind::Filter { preset, hue_deg } => {
                 let name = preset.display_name();
                 if let Some(deg) = hue_deg {
-                    (format!("{name} ({deg}°)"), [250, 179, 135])
+                    format!("{name} ({deg}°)")
                 } else {
-                    (name.to_string(), [250, 179, 135])
+                    name.to_string()
                 }
             }
             OsdPopupKind::AbLoop { a, b } => match (a, b) {
-                (Some(ta), Some(tb)) => (
-                    format!("A-B {} ~ {}", format_duration(ta), format_duration(tb)),
-                    [166, 227, 161],
-                ),
-                (Some(ta), None) => (format!("A = {}", format_duration(ta)), [249, 226, 175]),
-                _ => ("A-B Cleared".to_string(), [140, 145, 165]),
+                (Some(ta), Some(tb)) => {
+                    format!("A-B {} ~ {}", format_duration(ta), format_duration(tb))
+                }
+                (Some(ta), None) => format!("A = {}", format_duration(ta)),
+                _ => "A-B Cleared".to_string(),
             },
-            OsdPopupKind::Speed(spd) => (format!("{spd:.2}x"), [137, 220, 235]),
-            OsdPopupKind::Notice(msg) => (msg.to_string(), [137, 220, 235]),
-        }
+            OsdPopupKind::Speed(spd) => format!("{spd:.2}x"),
+            OsdPopupKind::Notice(msg) => msg.to_string(),
+        };
+        (text, default_toast)
     }
 
-    /// 格式化视频区右上角独立 Toast（纯透明无黑框，供非 Kitty 字符模式回退使用）
+    /// 格式化视频区独立 Toast（纯透明无黑框，默认白色，供非 Kitty 字符模式回退使用）
     fn format_toast_pill(&self, kind: OsdPopupKind) -> String {
-        match kind {
-            OsdPopupKind::Seek { delta_secs } => {
-                if delta_secs >= 0 {
-                    format!("{C_GREEN}▶▶ +{delta_secs}s{C_RESET}")
-                } else {
-                    format!("{C_RED}◀◀ {delta_secs}s{C_RESET}")
-                }
-            }
-            OsdPopupKind::Volume { delta } => {
-                let vol_pct = (self.volume * 100.0).round() as u32;
-                let icon = if self.muted || vol_pct == 0 { "🔇" } else { "🔊" };
-                let dp = (delta.abs() * 100.0).round() as u32;
-                let arrow = if delta >= 0.0 { "▲ +" } else { "▼ -" };
-                format!("{C_PEACH}{icon} {vol_pct}% ({arrow}{dp}%){C_RESET}")
-            }
-            OsdPopupKind::Mute { muted } => {
-                if muted {
-                    format!("{C_RED}🔇 已静音{C_RESET}")
-                } else {
-                    let pct = (self.volume * 100.0).round() as u32;
-                    format!("{C_GREEN}🔊 {pct}%{C_RESET}")
-                }
-            }
-            OsdPopupKind::Resume => format!("{C_GREEN}▶ PLAYING{C_RESET}"),
-            OsdPopupKind::Mode(mode) => {
-                let desc = match mode {
-                    RenderMode::Kitty => "Kitty GPU",
-                    RenderMode::HalfBlock => "HalfBlock",
-                    RenderMode::Braille => "Braille 2×4",
-                    RenderMode::Ascii => "ASCII",
-                    _ => "Auto",
-                };
-                format!("{C_PURPLE}📺 {desc}{C_RESET}")
-            }
-            OsdPopupKind::Filter { preset, hue_deg } => {
-                let name = preset.display_name();
-                if let Some(deg) = hue_deg {
-                    format!("{C_PEACH}🎨 {name} ({deg}°){C_RESET}")
-                } else {
-                    format!("{C_PEACH}🎨 {name}{C_RESET}")
-                }
-            }
-            OsdPopupKind::AbLoop { a, b } => match (a, b) {
-                (Some(ta), Some(tb)) => format!(
-                    "{C_GREEN}🔁 A-B {}~{}{C_RESET}",
-                    format_duration(ta),
-                    format_duration(tb)
-                ),
-                (Some(ta), None) => {
-                    format!("{C_YELLOW}🔁 A = {}{C_RESET}", format_duration(ta))
-                }
-                _ => format!("{C_TEXT_MUTED}⏹ 已清除 A-B{C_RESET}"),
-            },
-            OsdPopupKind::Speed(spd) => {
-                format!("{C_CYAN}⚡ {spd:.2}x{C_RESET}")
-            }
-            OsdPopupKind::Notice(msg) => {
-                format!("{C_CYAN}{msg}{C_RESET}")
-            }
-        }
+        let c_toast = ColorTheme::ansi_fg(&self.colors.toast, "#e6ebf5");
+        let (plain, _) = self.toast_plain_and_color(kind);
+        format!("{c_toast}{plain}{C_RESET}")
     }
 
     /// 渲染动态快捷键帮助浮层（自动反映 ~/.config/termpv/config.toml 中当前生效的键位）
@@ -800,6 +853,13 @@ fn clear_kitty_id(out: &mut String, id: u32) {
     let _ = write!(out, "\x1b_Ga=d,d=i,i={id},q=2\x1b\\");
 }
 
+fn clear_diag_lines(out: &mut String, count: u16) {
+    for i in 0..count {
+        let row = 2 + i;
+        let _ = write!(out, "{C_RESET}\x1b[{row};1H\x1b[2K");
+    }
+}
+
 /// 辅助计算含 ANSI 颜色转义序列的文本在终端中的实际可见字符宽度
 fn visible_len(s: &str) -> usize {
     let mut in_escape = false;
@@ -857,7 +917,7 @@ mod tests {
         state.trigger_volume(0.05);
         let vol_hud = state.render(100, 30).expect("Volume HUD should render");
         assert!(vol_hud.contains("85%"));
-        assert!(vol_hud.contains("▲ +5%"));
+        assert!(vol_hud.contains("(+5%)"));
 
         // 4. 暂停触发
         state.paused = true;
@@ -865,17 +925,24 @@ mod tests {
         let pause_hud = state.render(100, 30).expect("Pause HUD should render");
         assert!(pause_hud.contains("PAUSED"));
 
-        // 5. 详细诊断单行面板触发（Tab）
-        state.toggle_stats();
-        let stats_hud = state.render(100, 30).expect("Stats HUD should render");
-        assert!(stats_hud.contains("termpv"));
-        assert!(stats_hud.contains("Kitty"));
+        // 5. 底部轻量状态栏触发（Tab）
+        state.toggle_bottom_bar();
+        let bar_hud = state.render(100, 30).expect("Bottom bar HUD should render");
+        assert!(bar_hud.contains("12:34"));
+        assert!(bar_hud.contains("Kitty"));
 
-        // 6. 恢复播放并测试 Tab 关闭后的彻底擦除
+        // 6. 左上角诊断面板触发（o）
+        state.toggle_stats();
+        let stats_hud = state.render(100, 30).expect("Diag overlay should render");
+        assert!(stats_hud.contains("Display:"));
+
+        // 7. 恢复播放并测试 Tab / o 关闭后的彻底擦除
         state.paused = false;
         state.trigger_pause(false);
         state.active_popup = None; // 模拟已无瞬态浮层
-        state.toggle_stats(); // 关闭 Tab stats
+        state.toggle_bottom_bar(); // 关闭 Tab
+        state.toggle_stats(); // 关闭 o
+        assert!(!state.show_bottom_bar);
         assert!(!state.show_stats);
 
         // 关闭后的首帧必须返回整行彻底擦除指令并转为隐藏状态
@@ -887,7 +954,7 @@ mod tests {
         assert!(state.render(100, 30).is_none());
 
         // 8. 验证所有 HUD 绝对不含换行符（防止终端意外卷屏）
-        state.toggle_stats();
+        state.toggle_bottom_bar();
         let s = state.render(100, 30).unwrap();
         assert!(!s.contains('\n') && !s.contains('\r'), "OSD HUD must never contain newlines");
 
@@ -931,9 +998,10 @@ mod tests {
         state.toggle_stats();
 
         let s = state.render(120, 30).unwrap();
-        // 应该包含缓存指示器
-        assert!(s.contains("📥 150.0s (45MB)"));
-        // 应该包含三段式缓冲颜色
-        assert!(s.contains(C_BUFFERED));
+        assert!(s.contains("150.0s (45.0 MiB)"));
+
+        state.toggle_bottom_bar();
+        let bar = state.render(120, 30).unwrap();
+        assert!(bar.contains(C_BUFFERED));
     }
 }

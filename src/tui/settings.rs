@@ -3,6 +3,7 @@ use crate::config::RenderMode;
 use crate::error::Result;
 use crate::tui::event::{format_action, parse_action, parse_key_combo, KeyMap};
 use crate::tui::history::HistoryManager;
+use crate::tui::pixel_osd::OsdPosition;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -109,6 +110,54 @@ impl LoopMode {
     }
 }
 
+/// 可自定义文字与进度条配色主题（支持 #RRGGBB，未填项保留默认）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColorTheme {
+    pub toast: String,
+    pub progress: String,
+    pub pause: String,
+    pub ab_loop: String,
+    pub speed: String,
+    pub volume: String,
+    pub filter: String,
+    pub text: String,
+}
+
+impl Default for ColorTheme {
+    fn default() -> Self {
+        Self {
+            toast: "#e6ebf5".to_string(),
+            progress: "#89dceb".to_string(),
+            pause: "#f9e2af".to_string(),
+            ab_loop: "#a6e3a1".to_string(),
+            speed: "#89dceb".to_string(),
+            volume: "#fab387".to_string(),
+            filter: "#fab387".to_string(),
+            text: "#e6ebf5".to_string(),
+        }
+    }
+}
+
+impl ColorTheme {
+    pub fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
+        let s = hex.trim().strip_prefix('#')?;
+        if s.len() != 6 {
+            return None;
+        }
+        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+        Some([r, g, b])
+    }
+
+    pub fn ansi_fg(hex: &str, fallback: &str) -> String {
+        let [r, g, b] = Self::parse_hex_rgb(hex)
+            .or_else(|| Self::parse_hex_rgb(fallback))
+            .unwrap_or([230, 235, 245]);
+        format!("\x1b[1;38;2;{r};{g};{b}m")
+    }
+}
+
 /// 用户持久化偏好设置（存储于 ~/.config/termpv/config.toml）
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSettings {
@@ -124,10 +173,18 @@ pub struct AppSettings {
     pub default_volume: f32,
     /// 默认倍速步进（按 [ / ] 时每次增减幅度，默认 0.10x）
     pub speed_step: f32,
+    /// OSD 像素字体路径或字体名（留空则使用系统默认，不扫描 mpv 目录）
+    pub osd_font: String,
     /// OSD 像素字体大小（仅 Kitty 模式生效，默认 28.0）
     pub osd_font_size: f32,
+    /// OSD 气泡位置（默认左上角 TopLeft）
+    pub osd_position: OsdPosition,
     /// 是否在非暂停的普通操作时显示底部进度条（false 对齐 mpv osd-bar=no）
     pub osd_bar: bool,
+    /// 跳转气泡是否同时显示视频百分比
+    pub osd_seek_percent: bool,
+    /// 可自定义文字/进度条配色
+    pub colors: ColorTheme,
     /// 自定义按键映射（未覆盖项使用默认键位）
     pub keymap: KeyMap,
     /// 用户在 [keys] 段落中显式覆盖的原始条目（用于无损回写 config.toml）
@@ -145,8 +202,12 @@ impl Default for AppSettings {
             default_render_mode: RenderMode::Auto,
             default_volume: 1.0,
             speed_step: 0.10,
+            osd_font: String::new(),
             osd_font_size: 28.0,
+            osd_position: OsdPosition::TopLeft,
             osd_bar: true,
+            osd_seek_percent: true,
+            colors: ColorTheme::default(),
             keymap: KeyMap::default(),
             custom_key_overrides: Vec::new(),
             config_warnings: Vec::new(),
@@ -207,9 +268,24 @@ impl AppSettings {
         out.push_str(&format!("auto_scan_dir = {}\n", self.auto_scan_dir));
         out.push_str(&format!("default_render_mode = \"{mode_str}\"\n"));
         out.push_str(&format!("default_volume = {:.2}\n", self.default_volume));
-        out.push_str(&format!("speed_step = {:.2}\n", self.speed_step));
-        out.push_str(&format!("osd_font_size = {:.1}\n", self.osd_font_size));
-        out.push_str(&format!("osd_bar = {}\n\n", self.osd_bar));
+        out.push_str(&format!("speed_step = {:.2}\n\n", self.speed_step));
+
+        out.push_str("[osd]\n");
+        out.push_str(&format!("font = \"{}\"\n", self.osd_font));
+        out.push_str(&format!("font_size = {:.1}\n", self.osd_font_size));
+        out.push_str(&format!("position = \"{}\"\n", self.osd_position.as_str()));
+        out.push_str(&format!("bar = {}\n", self.osd_bar));
+        out.push_str(&format!("seek_percent = {}\n\n", self.osd_seek_percent));
+
+        out.push_str("[colors]\n");
+        out.push_str(&format!("toast = \"{}\"\n", self.colors.toast));
+        out.push_str(&format!("progress = \"{}\"\n", self.colors.progress));
+        out.push_str(&format!("pause = \"{}\"\n", self.colors.pause));
+        out.push_str(&format!("ab_loop = \"{}\"\n", self.colors.ab_loop));
+        out.push_str(&format!("speed = \"{}\"\n", self.colors.speed));
+        out.push_str(&format!("volume = \"{}\"\n", self.colors.volume));
+        out.push_str(&format!("filter = \"{}\"\n", self.colors.filter));
+        out.push_str(&format!("text = \"{}\"\n\n", self.colors.text));
 
         out.push_str("[keys]\n");
         out.push_str("# 按键自定义示例（支持参数化指令，如 \"seek +3\" / \"seek -10\" / \"volume +0.05\"）：\n");
@@ -310,6 +386,48 @@ impl AppSettings {
                     }
                     _ => {}
                 },
+                "osd" => match key.as_str() {
+                    "font" => {
+                        settings.osd_font = unquote_toml(val);
+                    }
+                    "font_size" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            settings.osd_font_size = v.clamp(14.0, 64.0);
+                        }
+                    }
+                    "position" => {
+                        if let Some(p) = OsdPosition::from_str(&unquote_toml(val)) {
+                            settings.osd_position = p;
+                        }
+                    }
+                    "bar" => {
+                        if let Some(b) = parse_bool_val(val) {
+                            settings.osd_bar = b;
+                        }
+                    }
+                    "seek_percent" => {
+                        if let Some(b) = parse_bool_val(val) {
+                            settings.osd_seek_percent = b;
+                        }
+                    }
+                    _ => {}
+                },
+                "colors" => {
+                    let hex = unquote_toml(val);
+                    if ColorTheme::parse_hex_rgb(&hex).is_some() {
+                        match key.as_str() {
+                            "toast" => settings.colors.toast = hex,
+                            "progress" => settings.colors.progress = hex,
+                            "pause" => settings.colors.pause = hex,
+                            "ab_loop" => settings.colors.ab_loop = hex,
+                            "speed" => settings.colors.speed = hex,
+                            "volume" => settings.colors.volume = hex,
+                            "filter" => settings.colors.filter = hex,
+                            "text" => settings.colors.text = hex,
+                            _ => {}
+                        }
+                    }
+                }
                 "keys" => {
                     let act_str = unquote_toml(val);
                     match (parse_key_combo(&key), parse_action(&act_str)) {

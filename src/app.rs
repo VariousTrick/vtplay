@@ -66,7 +66,11 @@ impl App {
             effective_config.mute,
         );
         osd.osd_font_size = settings.osd_font_size;
+        osd.osd_position = settings.osd_position;
         osd.osd_bar = settings.osd_bar;
+        osd.osd_seek_percent = settings.osd_seek_percent;
+        osd.colors = settings.colors.clone();
+        let pixel_font = PixelFontRenderer::with_font(&settings.osd_font);
         let playing_idx = if queue.is_empty() {
             None
         } else {
@@ -81,7 +85,7 @@ impl App {
             config: effective_config,
             clock: MasterClock::new(),
             osd_state: osd,
-            pixel_font: PixelFontRenderer::new(),
+            pixel_font,
             playlist: PlaylistState::new(queue, playing_idx),
             settings,
             pending_switch: None,
@@ -208,6 +212,13 @@ impl App {
         pipeline.set_speed(self.speed);
         let duration = pipeline.duration();
         self.osd_state.total_secs = duration;
+        self.osd_state.media_name = std::path::Path::new(path_str)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(path_str)
+            .to_string();
+        self.osd_state.source_width = pipeline.source_width();
+        self.osd_state.source_height = pipeline.source_height();
 
         let start_opt = entry.start_pts.or(self.config.start);
         if let Some(start_secs) = start_opt {
@@ -750,6 +761,9 @@ impl App {
                         writer.flush()?;
                     } else if self.osd_state.show_stats {
                         self.osd_state.show_stats = false;
+                        self.needs_paused_redraw = true;
+                    } else if self.osd_state.show_bottom_bar {
+                        self.osd_state.show_bottom_bar = false;
                     } else if self.osd_state.active_popup.is_some() && !self.osd_state.paused {
                         self.osd_state.active_popup = None;
                     }
@@ -889,6 +903,12 @@ impl App {
                 }
                 PlayerAction::ToggleOsd => {
                     self.osd_state.toggle_stats();
+                    if !self.osd_state.show_stats {
+                        self.needs_paused_redraw = true;
+                    }
+                }
+                PlayerAction::ToggleBottomBar => {
+                    self.osd_state.toggle_bottom_bar();
                 }
                 PlayerAction::ToggleHelp => {
                     self.osd_state.show_help = !self.osd_state.show_help;

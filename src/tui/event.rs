@@ -20,8 +20,10 @@ pub enum PlayerAction {
     CycleColorFilter,
     /// 实时旋转自定义留色色相角度（度）
     AdjustFilterHue(i16),
-    /// 切换 OSD 详细统计信息显示
+    /// 切换 OSD 详细诊断面板 (o)
     ToggleOsd,
+    /// 切换底部轻量观影控制条 (Tab)
+    ToggleBottomBar,
     /// 开关内置快捷键帮助浮层
     ToggleHelp,
     /// 一键重置默认画面与播放状态（原画 / 1.0x / 清除 A-B 循环）
@@ -256,6 +258,7 @@ pub fn parse_action(spec: &str) -> Option<PlayerAction> {
             Some(PlayerAction::AdjustFilterHue(deg))
         }
         "osd" | "stats" => Some(PlayerAction::ToggleOsd),
+        "bottom-bar" | "bar" => Some(PlayerAction::ToggleBottomBar),
         "help" => Some(PlayerAction::ToggleHelp),
         "reset" => Some(PlayerAction::ResetState),
         "close" | "back" => Some(PlayerAction::BackOrClose),
@@ -308,6 +311,7 @@ pub fn format_action(action: PlayerAction) -> String {
         PlayerAction::AdjustFilterHue(d) if d >= 0 => format!("hue +{d}"),
         PlayerAction::AdjustFilterHue(d) => format!("hue {d}"),
         PlayerAction::ToggleOsd => "osd".to_string(),
+        PlayerAction::ToggleBottomBar => "bottom-bar".to_string(),
         PlayerAction::ToggleHelp => "help".to_string(),
         PlayerAction::ResetState => "reset".to_string(),
         PlayerAction::BackOrClose => "close".to_string(),
@@ -352,7 +356,8 @@ pub fn describe_action(action: PlayerAction) -> String {
         PlayerAction::CycleColorFilter => "切换 3D LUT 色彩风格".to_string(),
         PlayerAction::AdjustFilterHue(d) if d > 0 => format!("自定义色相 +{d}°"),
         PlayerAction::AdjustFilterHue(d) => format!("自定义色相 {d}°"),
-        PlayerAction::ToggleOsd => "显示 / 隐藏详细状态栏".to_string(),
+        PlayerAction::ToggleOsd => "显示 / 隐藏左上角诊断面板".to_string(),
+        PlayerAction::ToggleBottomBar => "显示 / 隐藏底部进度控制条".to_string(),
         PlayerAction::ToggleHelp => "打开 / 关闭快捷键帮助".to_string(),
         PlayerAction::ResetState => "一键重置默认状态".to_string(),
         PlayerAction::BackOrClose => "分层关闭当前浮层".to_string(),
@@ -433,7 +438,7 @@ impl Default for KeyMap {
             (KeyCombo::new(Char('{')), PlayerAction::AdjustFilterHue(-10)),
             (KeyCombo::new(Char('}')), PlayerAction::AdjustFilterHue(10)),
             (KeyCombo::new(Char('o')), PlayerAction::ToggleOsd),
-            (KeyCombo::new(Tab), PlayerAction::ToggleOsd),
+            (KeyCombo::new(Tab), PlayerAction::ToggleBottomBar),
             (KeyCombo::new(Char('R')), PlayerAction::ResetState),
             (KeyCombo::new(Char('?')), PlayerAction::ToggleHelp),
             (KeyCombo::new(F(1)), PlayerAction::ToggleHelp),

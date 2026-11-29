@@ -15,7 +15,8 @@
 | `{` / `}` | 实时旋转自定义留色色相中心（`-10°` / `+10°`） | `hue -10` / `hue +10` |
 | `R` | **一键重置默认状态**（1.0x 原速 / 原画滤镜 / 清除 A-B 循环） | `reset` |
 | `?` / `F1` | **打开 / 关闭动态快捷键帮助浮层**（实时反映 `config.toml` 生效键位） | `help` |
-| `o` / `Tab` | 显示 / 隐藏底部详细状态栏（FPS / 缓存 / 渲染后端 / 音量） | `osd` |
+| `o` | **显示 / 隐藏左上角诊断面板**（文件/缓存/FPS/分辨率/解码/音频） | `osd` |
+| `Tab` | **显示 / 隐藏底部轻量进度控制条**（时间/进度条/模式/音量/滤镜/倍速） | `bottom-bar` |
 | `l` | **A-B 片段循环**三态切换（设 A → 设 B 开始循环 → 清除，进度条绿色高亮） | `ab-loop` |
 | `[` / `]` | **变速不变调**（`0.20x ~ 4.00x`，默认步进 `±0.10x`，近 `1.00x` 自动吸附） | `speed-down` / `speed-up` |
 | `Esc` | 分层关闭当前浮层（播放列表 → 帮助浮层 → 状态栏 → 提示，防误退） | `close` |
@@ -50,8 +51,23 @@ auto_scan_dir = true
 default_render_mode = "auto"   # auto / kitty / sixel / half-block / braille / ascii
 default_volume = 1.00
 speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
-osd_font_size = 28.0           # Kitty 模式下右上角像素 Toast 字号 (14.0 ~ 64.0)
-osd_bar = true                 # 快进时是否同步显示底部进度条 (false 对齐 mpv osd-bar=no)
+
+[osd]
+font = ""                      # 自定义字体路径或字体名（留空走系统默认，例: "/path/to/font.ttf"）
+font_size = 28.0               # Kitty 模式下气泡像素字号 (14.0 ~ 64.0)
+position = "top-left"          # 气泡位置: "top-left" / "top-right"
+bar = true                     # 快进时是否同步显示底部进度条 (false 对齐 mpv osd-bar=no)
+seek_percent = true            # 跳转气泡是否同时显示百分比 (如 ▶▶ +5s  00:12 (24%))
+
+[colors]
+toast = "#e6ebf5"              # 气泡文字默认白色
+progress = "#89dceb"           # 进度条高亮色
+pause = "#f9e2af"              # 暂停文字与进度条色
+ab_loop = "#a6e3a1"            # A-B 循环高亮色
+speed = "#89dceb"              # 倍速徽标色
+volume = "#fab387"             # 音量文字色
+filter = "#fab387"             # 滤镜标签色
+text = "#e6ebf5"               # 主文本色
 
 [keys]
 # 支持参数化指令，未列出的键位保持内置默认；若同一键在 [keys] 中重复定义，启动器设置页会提示冲突警告：

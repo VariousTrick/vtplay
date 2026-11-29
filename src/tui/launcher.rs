@@ -379,10 +379,10 @@ impl Launcher {
                         self.screen = LauncherScreen::MainMenu { selected: 3 };
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 7 } else { *selected - 1 };
+                        *selected = if *selected == 0 { 9 } else { *selected - 1 };
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 8;
+                        *selected = (*selected + 1) % 10;
                     }
                     KeyCode::Left => {
                         if *selected == 3 {
@@ -402,7 +402,15 @@ impl Launcher {
                             let _ = self.settings.save();
                             *saved_notice = true;
                         } else if *selected == 6 {
+                            self.settings.osd_position = self.settings.osd_position.toggle();
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 7 {
                             self.settings.osd_bar = !self.settings.osd_bar;
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 8 {
+                            self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
                             let _ = self.settings.save();
                             *saved_notice = true;
                         } else if *selected == 2 {
@@ -440,9 +448,15 @@ impl Launcher {
                                     (self.settings.osd_font_size + 2.0).clamp(14.0, 64.0);
                             }
                             6 => {
+                                self.settings.osd_position = self.settings.osd_position.toggle();
+                            }
+                            7 => {
                                 self.settings.osd_bar = !self.settings.osd_bar;
                             }
-                            7 => {}
+                            8 => {
+                                self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
+                            }
+                            9 => {}
                             _ => {}
                         }
                         let _ = self.settings.save();
@@ -1033,8 +1047,16 @@ impl Launcher {
                 format!("{:.0} px", self.settings.osd_font_size),
             ),
             (
+                "OSD 气泡显示位置",
+                self.settings.osd_position.display_name().to_string(),
+            ),
+            (
                 "快进时显示底部进度条 (osd_bar)",
                 if self.settings.osd_bar { "开启" } else { "关闭" }.to_string(),
+            ),
+            (
+                "跳转气泡显示百分比 (seek_percent)",
+                if self.settings.osd_seek_percent { "开启" } else { "关闭" }.to_string(),
             ),
             ("立即生成 / 写入默认 config.toml", "按 Enter 写入".to_string()),
         ];
