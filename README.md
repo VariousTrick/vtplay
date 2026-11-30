@@ -56,49 +56,21 @@ cargo build --release
 
 ---
 
-## 命令行参数（对应 `src/config.rs`）
-
-```text
-vtplay [OPTIONS] [FILE]
-```
-
-| 参数 | 说明 |
-| :--- | :--- |
-| `[FILE]` | 媒体文件路径或 URL；留空时打开交互式 TUI 启动器 |
-| `--start <SECONDS>` | 指定起始播放时间（秒） |
-| `-m, --mode <MODE>` | 初始渲染模式：`auto` / `kitty` / `sixel`（回退半块）/ `half-block` / `braille` / `ascii` |
-| `-f, --filter <FILTER>` | 初始 3D LUT 色彩滤镜：`original` / `skin-glow` / `sin-city-red` / `cyber-blue` / `noir-bw` / `teal-orange` / `custom-hue` |
-| `--volume <VOLUME>` | 初始音量（`0.0` ~ `2.0`，默认 `1.0`） |
-| `--mute` | 静音启动 |
-| `-l, --loop` | 循环播放 |
-| `--no-audio` | 禁用音频输出 |
-| `--hwdec <MODE>` | 硬件解码：`auto` / `vaapi` / `cuda` / `vulkan` / `no`（默认 `auto`） |
-| `--no-hwaccel` | 强制禁用硬件加速（等价于 `--hwdec no`） |
-| `-d, --debug` | 启用调试日志（默认写入 `vtplay.log`） |
-| `--log <LOG_FILE>` | 自定义调试日志输出路径 |
-
-常见示例：
+## 快速开始
 
 ```bash
-# 无参数启动 TUI 启动器
+# 无参数启动交互式 TUI 启动器
 ./target/release/vtplay
 
-# 播放本地文件或网络直链
+# 播放本地文件或 FFmpeg 支持的媒体直链
 ./target/release/vtplay /path/to/video.mp4
 ./target/release/vtplay "https://example.com/video.mp4"
 
-# 指定半块模式并从 120 秒开始播放
-./target/release/vtplay /path/to/video.mp4 -m half-block --start 120
+# 指定渲染模式、禁用硬解或从指定秒数起播
+./target/release/vtplay /path/to/video.mp4 -m half-block --hwdec no --start 120
 ```
 
-配合 `yazi` 原位播放（`~/.config/yazi/yazi.toml`）：
-
-```toml
-[opener]
-play = [
-  { run = 'vtplay "$@"', block = true, desc = "Play in terminal (vtplay)" },
-]
-```
+完整命令行参数、优先级与 `yazi` 原位播放配置请查阅 **[CLI.md](CLI.md)**，全部快捷键与 `config.toml` 自定义说明请查阅 **[KEYBINDINGS.md](KEYBINDINGS.md)**。
 
 ---
 
@@ -158,4 +130,4 @@ src/
 
 ## 许可
 
-MIT License
+[MIT License](LICENSE)

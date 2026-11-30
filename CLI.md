@@ -37,10 +37,8 @@ vtplay [OPTIONS] [FILE]
 
 ## 3. CLI 参数与 `config.toml` 优先级
 
-1. **硬件解码（`--hwdec` / `--no-hwaccel`）**：
-   - 若指定 `--no-hwaccel`，强制使用纯 CPU 软解；
-   - 若显式指定 `--hwdec` 为非 `auto` 值（如 `vaapi`、`no`），优先使用命令行参数；
-   - 若命令行保持默认 `--hwdec auto`，则读取 `~/.config/vtplay/config.toml` 中 `[general].hwdec` 的持久化设置。
+1. **所有命令行参数均为一次性覆盖**：通过命令行传入的 `--hwdec`、`--no-hwaccel`、`--mode`、`--filter`、`--volume` 等参数仅对本次启动生效，不会覆盖 `~/.config/vtplay/config.toml`（带 `--hwdec` / `--no-hwaccel` 启动时，播放中按 `h` 切换也仅在本次会话临时生效）。
+2. **未传 `--hwdec` / `--no-hwaccel` 时**：自动沿用 `~/.config/vtplay/config.toml` 中 `[general].hwdec` 的持久化配置（默认 `auto`）。
 2. **自定义键位与 OSD 外观**：
    - 全部由 `~/.config/vtplay/config.toml` 控制（详见 [KEYBINDINGS.md](KEYBINDINGS.md)），未列出的项目自动沿用内置默认值。
 

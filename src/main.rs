@@ -32,8 +32,9 @@ fn main() {
         // 命令行显式指定文件/目录/URL：按设置决定是否扫描目录或同目录兄弟视频
         let settings = AppSettings::load();
         let mut launch_cfg = config.clone();
-        if !launch_cfg.no_hwaccel && launch_cfg.hwdec == config::HwdecMode::Auto {
-            launch_cfg.hwdec = settings.hwdec;
+        launch_cfg.cli_hwdec_override = launch_cfg.has_cli_hwdec_override();
+        if !launch_cfg.cli_hwdec_override {
+            launch_cfg.hwdec = Some(settings.hwdec);
         }
         let (queue, start_idx) = build_cli_playlist(file, launch_cfg.start, settings.auto_scan_dir);
         play_queue(launch_cfg, queue, start_idx);
@@ -45,8 +46,9 @@ fn main() {
                 Ok(Some(target)) => {
                     let settings = AppSettings::load();
                     let mut launch_cfg = config.clone();
-                    if !launch_cfg.no_hwaccel && launch_cfg.hwdec == config::HwdecMode::Auto {
-                        launch_cfg.hwdec = settings.hwdec;
+                    launch_cfg.cli_hwdec_override = launch_cfg.has_cli_hwdec_override();
+                    if !launch_cfg.cli_hwdec_override {
+                        launch_cfg.hwdec = Some(settings.hwdec);
                     }
                     play_queue(launch_cfg, target.queue, target.start_idx);
                 }
@@ -120,5 +122,6 @@ fn play_queue(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) {
     if let Err(err) = app.run() {
         log::error!("播放器运行致命错误: {err}");
         eprintln!("\x1b[31;1m[vtplay 运行错误]\x1b[0m {err}");
+        process::exit(1);
     }
 }

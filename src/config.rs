@@ -119,13 +119,17 @@ pub struct Config {
     #[arg(long = "no-audio", default_value_t = false)]
     pub no_audio: bool,
 
-    /// 硬件解码后端 (auto, vaapi, cuda, vulkan, no)
-    #[arg(long = "hwdec", value_enum, default_value_t = HwdecMode::Auto)]
-    pub hwdec: HwdecMode,
+    /// 硬件解码后端 (auto, vaapi, cuda, vulkan, no)；未显式指定时跟随 config.toml
+    #[arg(long = "hwdec", value_enum)]
+    pub hwdec: Option<HwdecMode>,
 
     /// 强制禁用硬件加速（等价于 --hwdec=no）
     #[arg(long = "no-hwaccel", default_value_t = false)]
     pub no_hwaccel: bool,
+
+    /// 内部标记：本次启动是否通过命令行显式指定了硬解参数（用于保证一次性覆盖不改写 config.toml）
+    #[arg(skip)]
+    pub cli_hwdec_override: bool,
 
     /// 启用调试日志（默认输出到 vtplay.log）
     #[arg(short = 'd', long = "debug", default_value_t = false)]
@@ -137,11 +141,15 @@ pub struct Config {
 }
 
 impl Config {
+    pub fn has_cli_hwdec_override(&self) -> bool {
+        self.no_hwaccel || self.hwdec.is_some()
+    }
+
     pub fn effective_hwdec(&self) -> HwdecMode {
         if self.no_hwaccel {
             HwdecMode::No
         } else {
-            self.hwdec
+            self.hwdec.unwrap_or(HwdecMode::Auto)
         }
     }
 }

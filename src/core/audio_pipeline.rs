@@ -6,7 +6,7 @@
 use crate::audio::{AudioDecoder, AudioPlayer};
 use ffmpeg_next::Packet;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::thread;
@@ -22,12 +22,19 @@ pub(crate) enum AudioCmd {
     Stop,
 }
 
+fn sub_buffered(buffered_bytes: &AtomicUsize, sz: usize) {
+    let _ = buffered_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
+        Some(b.saturating_sub(sz))
+    });
+}
+
 /// 独立音频按需解码与硬件输出循环
 pub(crate) fn run_audio_worker(
     mut decoder: AudioDecoder,
     player: Arc<AudioPlayer>,
     packet_rx: Receiver<(u64, f64, Packet)>,
     cmd_rx: Receiver<AudioCmd>,
+    buffered_bytes: Arc<AtomicUsize>,
     running: Arc<AtomicBool>,
 ) {
     let mut current_epoch = 0u64;
@@ -38,7 +45,8 @@ pub(crate) fn run_audio_worker(
     let mut history_packets: VecDeque<(f64, Packet)> = VecDeque::new();
     let mut history_bytes: usize = 0;
     let max_history_bytes: usize = 30 * 1024 * 1024; // 30MB 压缩音频回看缓存
-    let mut staging_packets: VecDeque<(u64, f64, Packet)> = VecDeque::new();
+    // (epoch, pts, packet, counted_in_buffered_bytes)
+    let mut staging_packets: VecDeque<(u64, f64, Packet, bool)> = VecDeque::new();
 
     while running.load(Ordering::Relaxed) {
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -52,8 +60,14 @@ pub(crate) fn run_audio_worker(
                     decoder.flush();
                     history_packets.clear();
                     history_bytes = 0;
-                    staging_packets.clear();
-                    while packet_rx.try_recv().is_ok() {}
+                    for (_, _, pkt, counted) in staging_packets.drain(..) {
+                        if counted {
+                            sub_buffered(&buffered_bytes, pkt.size());
+                        }
+                    }
+                    while let Ok((_, _, pkt)) = packet_rx.try_recv() {
+                        sub_buffered(&buffered_bytes, pkt.size());
+                    }
                     player.seek_to(pts);
                     awaiting_video_snap = true;
                     awaiting_first_frame_pts = true;
@@ -72,25 +86,27 @@ pub(crate) fn run_audio_worker(
                     let cutoff = (snap_pts - 0.04).max(0.0);
                     discard_before_pts = Some(cutoff);
 
-                    while let Ok(item) = packet_rx.try_recv() {
-                        staging_packets.push_back(item);
+                    while let Ok((ep, pts, pkt)) = packet_rx.try_recv() {
+                        staging_packets.push_back((ep, pts, pkt, true));
                     }
 
-                    let mut all_packets: VecDeque<(f64, Packet)> = VecDeque::new();
-                    for item in history_packets.drain(..) {
-                        all_packets.push_back(item);
+                    let mut all_packets: VecDeque<(f64, Packet, bool)> = VecDeque::new();
+                    for (p, pkt) in history_packets.drain(..) {
+                        all_packets.push_back((p, pkt, false));
                     }
                     history_bytes = 0;
 
-                    for (ep, pts, pkt) in staging_packets.drain(..) {
+                    for (ep, pts, pkt, counted) in staging_packets.drain(..) {
                         if ep >= current_epoch {
-                            all_packets.push_back((pts, pkt));
+                            all_packets.push_back((pts, pkt, counted));
+                        } else if counted {
+                            sub_buffered(&buffered_bytes, pkt.size());
                         }
                     }
 
                     let mut start_idx = all_packets.len();
 
-                    for (i, (pts, _)) in all_packets.iter().enumerate() {
+                    for (i, (pts, _, _)) in all_packets.iter().enumerate() {
                         if *pts >= cutoff {
                             start_idx = i;
                             break;
@@ -98,13 +114,16 @@ pub(crate) fn run_audio_worker(
                     }
 
                     for _ in 0..start_idx {
-                        if let Some((p, pkt)) = all_packets.pop_front() {
+                        if let Some((p, pkt, counted)) = all_packets.pop_front() {
+                            if counted {
+                                sub_buffered(&buffered_bytes, pkt.size());
+                            }
                             history_bytes += pkt.size();
                             history_packets.push_back((p, pkt));
                         }
                     }
-                    for (p, pkt) in all_packets {
-                        staging_packets.push_back((current_epoch, p, pkt));
+                    for (p, pkt, counted) in all_packets {
+                        staging_packets.push_back((current_epoch, p, pkt, counted));
                     }
 
                     trim_history(&mut history_packets, &mut history_bytes, max_history_bytes);
@@ -114,8 +133,8 @@ pub(crate) fn run_audio_worker(
 
         // 在起播或 HardSeek 尚未收到视频首帧 PTS 前暂存音频包，绝不抢跑出声
         if awaiting_video_snap {
-            while let Ok(item) = packet_rx.try_recv() {
-                staging_packets.push_back(item);
+            while let Ok((ep, pts, pkt)) = packet_rx.try_recv() {
+                staging_packets.push_back((ep, pts, pkt, true));
             }
             thread::sleep(Duration::from_millis(5));
             continue;
@@ -123,8 +142,8 @@ pub(crate) fn run_audio_worker(
 
         // 维持 ~1.5s 已解码 PCM 水位；超出则暂存压缩包并小睡，绝不阻塞 Demuxer
         if player.buffered_duration() >= 1.5 {
-            while let Ok(item) = packet_rx.try_recv() {
-                staging_packets.push_back(item);
+            while let Ok((ep, pts, pkt)) = packet_rx.try_recv() {
+                staging_packets.push_back((ep, pts, pkt, true));
             }
             thread::sleep(Duration::from_millis(10));
             continue;
@@ -133,12 +152,18 @@ pub(crate) fn run_audio_worker(
         let next_pkt = if let Some(item) = staging_packets.pop_front() {
             Some(item)
         } else {
-            packet_rx.recv_timeout(Duration::from_millis(15)).ok()
+            packet_rx
+                .recv_timeout(Duration::from_millis(15))
+                .ok()
+                .map(|(ep, pts, pkt)| (ep, pts, pkt, true))
         };
 
-        let Some((epoch, pkt_pts, pkt)) = next_pkt else {
+        let Some((epoch, pkt_pts, pkt, counted)) = next_pkt else {
             continue;
         };
+        if counted {
+            sub_buffered(&buffered_bytes, pkt.size());
+        }
         if epoch < current_epoch {
             continue;
         }

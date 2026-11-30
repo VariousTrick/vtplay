@@ -100,6 +100,7 @@ impl Launcher {
 
     /// 运行 TUI 交互式启动器主事件循环
     pub fn run(&mut self) -> Result<Option<LaunchTarget>> {
+        self.settings = AppSettings::load();
         let _guard = TerminalGuard::new()?;
         let backend = CrosstermBackend::new(stdout());
         let mut terminal = Terminal::new(backend)?;

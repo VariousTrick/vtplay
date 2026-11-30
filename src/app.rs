@@ -898,12 +898,20 @@ impl App {
                         .unwrap_or_else(|| self.clock.current_time());
                     self.current_seek_gen += 1;
                     self.pending_seek_snap = true;
+                    self.config.hwdec = Some(next_mode);
+                    self.config.no_hwaccel = next_mode == crate::config::HwdecMode::No;
+                    if !self.config.cli_hwdec_override {
+                        self.settings.hwdec = next_mode;
+                        let _ = self.settings.save();
+                    }
                     pipeline.switch_hwdec(next_mode, cur_pts, self.current_seek_gen);
-                    self.osd_state.trigger_notice(if next_mode == crate::config::HwdecMode::No {
-                        "解码切换: S/W (CPU 软解)"
-                    } else {
-                        "解码切换: 尝试硬件加速 (H/W)"
-                    });
+                    let notice = match (next_mode, self.config.cli_hwdec_override) {
+                        (crate::config::HwdecMode::No, false) => "解码切换: S/W (已记住偏好)",
+                        (crate::config::HwdecMode::No, true) => "解码切换: S/W (仅本次临时生效)",
+                        (_, false) => "解码切换: H/W 自动 (已记住偏好)",
+                        (_, true) => "解码切换: H/W 自动 (仅本次临时生效)",
+                    };
+                    self.osd_state.trigger_notice(notice);
                 }
                 PlayerAction::CycleRenderMode => {
                     let new_mode = self.render_engine.cycle_mode();

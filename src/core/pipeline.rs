@@ -204,6 +204,7 @@ impl PlaybackPipeline {
         let audio_handle = if let (Some(adec), Some(aplayer)) = (audio_decoder, audio_player.clone())
         {
             let running = Arc::clone(&running);
+            let buffered_bytes = Arc::clone(&buffered_bytes);
             Some(
                 thread::Builder::new()
                     .name("vtplay-adecode".into())
@@ -213,6 +214,7 @@ impl PlaybackPipeline {
                             aplayer,
                             audio_packet_rx,
                             audio_cmd_rx,
+                            buffered_bytes,
                             running,
                         );
                     })
@@ -295,10 +297,12 @@ impl PlaybackPipeline {
             match demuxer.read_packet() {
                 Some((StreamKind::Audio, packet)) => {
                     if has_audio {
+                        let size = packet.size();
                         let pts = packet
                             .pts()
                             .map(|p| (p as f64) * audio_time_base)
                             .unwrap_or(0.0);
+                        buffered_bytes.fetch_add(size, Ordering::Relaxed);
                         if audio_packet_tx.send((current_gen, pts, packet)).is_err() {
                             break;
                         }
