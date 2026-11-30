@@ -48,7 +48,7 @@
 loop_mode = "sequential"       # stop / sequential / playlist / single
 auto_next = true
 auto_scan_dir = true
-default_render_mode = "auto"   # auto / kitty / sixel / half-block / braille / ascii
+default_render_mode = "auto"   # auto / kitty / sixel(当前回退半块) / half-block / braille / ascii
 default_volume = 1.00
 speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
 

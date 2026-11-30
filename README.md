@@ -1,101 +1,151 @@
-# termpv (Terminal MPV)
+# termpv
 
-> 🚀 **基于 Rust 构建的高性能、多模式、低延迟终端视频播放器。**  
-> 兼具现代终端 GPU 硬件级高清协议（Kitty / Sixel）与经典字符美学（TrueColor 半块像素 / ASCII），提供类似 MPV 的极致丝滑交互与音画体验。
+基于 Rust 与 FFmpeg 的终端视频播放器，支持 Kitty 图形协议及多种终端字符渲染模式，适合在本地终端、SSH 远程会话或搭配 `yazi` 等终端文件管理器原位播放视频。
 
----
-
-## ✨ 核心特性
-
-- 🎯 **多渲染后端无缝热切换**：
-  - **Kitty Graphics Protocol**：针对 Ghostty、Kitty 等现代终端，直接传输原始 RGBA 帧，显卡硬件加速，达到原生播放器级别的 **60 FPS 无损画质**。
-  - **24-bit TrueColor 半块像素（`▀`）**：每个字符格容纳上下两个独立像素，结合 ANSI 颜色压缩与黑边居中自适应，在任意终端（如 VSCode 内置终端、tmux、Windows Terminal）均可呈现高清细腻画面。
-  - **经典 ASCII 字符灰度矩阵**：感知亮度映射阶梯字符（` .:-=+*#%@`），保留黑客帝国复古字符美学。
-- ⚡ **原生 FFmpeg 解码与 libswscale 硬件加速**：
-  - 调用底层 `libavcodec` 与 `libswscale`，直接在解码层以 SIMD 汇编完成色空间转换与缩放。
-- ⏱️ **刚性主时钟与自适应丢帧调度（Zero Lag）**：
-  - 彻底解决传统终端播放器“积压卡死”的通病。当检测到终端 I/O 滞后超过 30ms 时，自适应果断丢帧追赶时钟，音画严格保真。
-- 🎹 **类 MPV 的全套交互体验**：
-  - 支持即时暂停、快进快退（Seek）、音量调节、底行 OSD 状态面板（实时 FPS、播放进度条、丢帧统计）。
-- 🛡️ **健壮的终端保护守卫（RAII）**：
-  - 自动接管备用屏（Alternate Screen）与 Raw Mode；程序无论是正常退出、按 `Ctrl+C` 还是发生 Panic，均可 100% 自动无损复原终端光标与历史。
+> **说明**：本项目由作者与 AI 协作开发。如果你介意或不喜欢 AI 参与编写的代码与文档，可以忽略或不使用本项目。
 
 ---
 
-## ⌨️ 快捷键列表
+## 当前能力与边界（实事求是）
 
-| 按键 | 功能描述 |
-| :--- | :--- |
-| <kbd>Space</kbd> | 暂停 / 恢复播放 |
-| <kbd>↑</kbd> / <kbd>↓</kbd> | **大步跨越快进 60 秒 / 快退 60 秒** |
-| <kbd>→</kbd> / <kbd>l</kbd> | 快进 5 秒 / 10 秒 |
-| <kbd>←</kbd> / <kbd>h</kbd> | 快退 5 秒 / 10 秒 |
-| <kbd>+</kbd> / <kbd>=</kbd> / <kbd>0</kbd> | 音量增加 5% |
-| <kbd>-</kbd> / <kbd>_</kbd> / <kbd>9</kbd> | 音量减小 5% |
-| <kbd>x</kbd> | 一键静音 / 恢复音量 |
-| <kbd>m</kbd> | **实时无缝轮换渲染模式**（Kitty ⇄ Half-Block ⇄ ASCII） |
-| <kbd>Tab</kbd> / <kbd>o</kbd> | 开启 / 关闭底部 OSD 极简 HUD 进度条 |
-| <kbd>q</kbd> / <kbd>Esc</kbd> | 安全退出播放器 |
+### 已实现
+- **多渲染后端与热切换（`m` 键）**：
+  - **Kitty 图形协议**：支持启动时通过 `a=q` 探测 POSIX 共享内存传输（`t=s`），支持时通过 `/dev/shm` 传递原始 RGB24 帧以避开 Base64 编码与大量 PTY 文本写入；不支持时自动回退 Base64（`t=d` / `a=T`）。
+  - **24-bit TrueColor 半块（`▀`）**：每字符格上下 2 像素，兼容绝大多数现代终端、tmux 与远程 SSH。
+  - **24-bit TrueColor 盲文点阵（`Braille` 2×4）**：结合 Bayer 有序抖动，单字符格编码 8 个子像素。
+  - **ASCII 灰度字符**：基于亮度映射的基础字符模式。
+- **三线程解耦播放管线**：
+  - 独立解复用、视频解码、音频按需解码线程（支持本地文件与 HTTP/HTTPS/RTSP/RTMP 直链，按需 HTTP Range 请求）。
+  - 缓存机制：视频侧在内存保留近期已读数据包（网络流总缓冲上限 500MB，视频后向缓存 150MB，音频压缩包回看缓存 30MB），在已缓存区间内跳转可直接定位关键帧。
+- **音频与变速**：
+  - 基于 `cpal`（PulseAudio）输出，结合回调时间戳补偿硬件/蓝牙输出延迟；支持 WSOLA 变速不变调（`0.20x` ~ `4.00x`）。
+- **TUI 交互与辅助功能**：
+  - 无参数启动进入交互式 TUI 启动器（支持目录浏览、URL 输入、播放历史与断点续播、常用设置）。
+  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、7 种 3D LUT 色彩风格滤镜（`c` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位（`~/.config/termpv/config.toml`）。
+  - RAII 终端守卫：正常退出、`Ctrl+C` 或 Panic 时自动恢复备用屏与光标状态。
+
+### 当前限制与占位项（未实现）
+- **暂不支持硬件解码**：目前所有视频均走 FFmpeg CPU 软解；CLI 中的 `--no-hwaccel` 目前仅作参数占位，尚未接入 VA-API / NVDEC。
+- **Sixel 渲染未实现**：`RenderMode::Sixel` 目前为占位枚举，选择 `sixel` 时会回退到 `HalfBlock` 半块渲染。
+- **暂不支持字幕与多音轨切换**：尚未接入 SRT/ASS 字幕渲染与音轨选择。
+- **错误诊断与序列化**：历史记录/收藏夹仍使用轻量手写解析，部分 I/O 失败会静默回退为空状态。
 
 ---
 
-## 🛠️ 环境准备与快速上手
+## 环境依赖与构建
 
 ### 系统依赖（Arch Linux 为例）
 
 ```bash
-# 安装 FFmpeg 开发库与 Clang（供 Rust 生成底层绑定）
-sudo pacman -S ffmpeg clang
+sudo pacman -S ffmpeg clang alsa-lib libpulse
 ```
 
-### 编译与运行
+### 编译与测试
 
 ```bash
-# 克隆/进入项目目录
 cd /home/arch/Downloads/vscode/termpv
-
-# 启动本地播放（支持 MP4、MKV、AVI、FLV、WebM 等任意格式，自动跟随系统默认音频设备）
-cargo run --release -- /home/arch/Downloads/test.mp4
-
-# 播放网络直链流（支持 PikPak、Amane 刮削源、HTTP/HTTPS/RTSP/RTMP，智能 Range 分片与 300 包防抖缓冲）
-cargo run --release -- "https://example.com/video.mp4"
-
-# 指定初始渲染模式（可选：auto, kitty, sixel, half-block, ascii）
-cargo run --release -- /home/arch/Downloads/test.mp4 -m half-block
-
-# 开启循环播放
-cargo run --release -- /home/arch/Downloads/test.mp4 --loop
+cargo test
+cargo build --release
+# 编译产物位于 target/release/termpv
 ```
 
 ---
 
-## 📁 模块化项目结构
+## 命令行参数（对应 `src/config.rs`）
 
+```text
+termpv [OPTIONS] [FILE]
 ```
-termpv/
-├── src/
-│   ├── main.rs          # 极简程序入口与参数传递
-│   ├── app.rs           # 核心控制器：驱动解码流、事件排空与主渲染循环
-│   ├── config.rs        # 命令行参数定义与 RenderMode 枚举
-│   ├── error.rs         # 统一强类型错误枚举 (TermpvError)
-│   ├── core/            # 底层媒体解码与同步
-│   │   ├── clock.rs     # 刚性主时钟、A/V 评估与实时 FPS 统计
-│   │   ├── decoder.rs   # FFmpeg 视频流解码与 libswscale 色彩缩放
-│   │   └── demuxer.rs   # 容器解封装与 Seek 控制
-│   ├── render/          # 多后端渲染体系
-│   │   ├── mod.rs       # 终端环境自动嗅探与渲染引擎派发
-│   │   ├── buffer.rs    # RgbFrame 帧缓冲结构
-│   │   ├── halfblock.rs # 24-bit TrueColor 半块 (▀) 渲染器（含 ANSI 压缩与居中）
-│   │   ├── ascii.rs     # ASCII 字符矩阵渲染器
-│   │   └── kitty.rs     # Kitty Graphics Protocol 分块 Base64 硬件直出
-│   └── tui/             # 终端控制与交互
-│       ├── guard.rs     # RAII 终端状态守卫与崩溃保护
-│       ├── event.rs     # 非阻塞键盘事件批处理排空（彻底杜绝按键卡死）
-│       └── osd.rs       # MPV 风格 OSD 状态栏与进度条
+
+| 参数 | 说明 |
+| :--- | :--- |
+| `[FILE]` | 媒体文件路径或 URL；留空时打开交互式 TUI 启动器 |
+| `--start <SECONDS>` | 指定起始播放时间（秒） |
+| `-m, --mode <MODE>` | 初始渲染模式：`auto` / `kitty` / `sixel`（回退半块）/ `half-block` / `braille` / `ascii` |
+| `-f, --filter <FILTER>` | 初始 3D LUT 色彩滤镜：`original` / `skin-glow` / `sin-city-red` / `cyber-blue` / `noir-bw` / `teal-orange` / `custom-hue` |
+| `--volume <VOLUME>` | 初始音量（`0.0` ~ `2.0`，默认 `1.0`） |
+| `--mute` | 静音启动 |
+| `-l, --loop` | 循环播放 |
+| `--no-audio` | 禁用音频输出 |
+| `--no-hwaccel` | 占位参数（当前默认即为软解） |
+| `-d, --debug` | 启用调试日志（默认写入 `termpv.log`） |
+| `--log <LOG_FILE>` | 自定义调试日志输出路径 |
+
+常见示例：
+
+```bash
+# 无参数启动 TUI 启动器
+./target/release/termpv
+
+# 播放本地文件或网络直链
+./target/release/termpv /path/to/video.mp4
+./target/release/termpv "https://example.com/video.mp4"
+
+# 指定半块模式并从 120 秒开始播放
+./target/release/termpv /path/to/video.mp4 -m half-block --start 120
+```
+
+配合 `yazi` 原位播放（`~/.config/yazi/yazi.toml`）：
+
+```toml
+[opener]
+play = [
+  { run = 'termpv "$@"', block = true, desc = "Play in terminal (termpv)" },
+]
 ```
 
 ---
 
-## 📄 许可说明
+## 相关文档
 
-本项目基于 MIT 协议开源。
+- 快捷键与 `config.toml` 配置：[KEYBINDINGS.md](KEYBINDINGS.md)
+- 架构设计与本地构建说明：[DEVELOPMENT.md](DEVELOPMENT.md)
+- 开发中遇到的实际问题与排障记录：[ENGINEERING_NOTES.md](ENGINEERING_NOTES.md)
+- 版本变更记录：[CHANGELOG.md](CHANGELOG.md)
+- 后续待办计划：[PLAN.md](PLAN.md)
+
+---
+
+## 目录结构
+
+```text
+src/
+├── main.rs                  # CLI 解析、日志初始化与异常恢复入口
+├── app.rs                   # 主播放循环、帧调度、输入处理与模式切换
+├── config.rs                # CLI 参数与 RenderMode 定义
+├── error.rs                 # TermpvError 错误类型
+├── audio/
+│   ├── decoder.rs           # FFmpeg 音频解码与 SwrContext 重采样
+│   ├── player.rs            # cpal/PulseAudio 输出、延迟统计与 Seek 重置
+│   └── wsola.rs             # WSOLA 变速不变调处理器
+├── core/
+│   ├── demuxer.rs           # FFmpeg 解封装与视频关键帧向后寻址
+│   ├── decoder.rs           # FFmpeg 视频解码与 libswscale 缩放
+│   ├── clock.rs             # 主时钟与音画差值评估
+│   ├── pipeline.rs          # 三线程解复用协调器
+│   ├── video_pipeline.rs    # 视频包缓存与关键帧跳转工作线程
+│   └── audio_pipeline.rs    # 音频压缩包缓存与按需解码工作线程
+├── render/
+│   ├── mod.rs               # 终端探测与渲染后端分发
+│   ├── buffer.rs            # RgbFrame 帧结构
+│   ├── filter.rs            # 33x33x33 3D LUT 定点三线性插值滤镜
+│   ├── kitty.rs             # Kitty 协议（t=s 共享内存 / Base64 回退）
+│   ├── halfblock.rs         # TrueColor 半块渲染
+│   ├── braille.rs           # TrueColor 2x4 盲文点阵渲染
+│   └── ascii.rs             # ASCII 灰度渲染
+└── tui/
+    ├── guard.rs             # RAII 终端 Raw Mode / Alternate Screen 守卫
+    ├── event.rs             # 键盘事件排空、按键映射与拖放解析
+    ├── osd.rs               # 底部控制条、左上角诊断面板与气泡提示
+    ├── pixel_osd.rs         # Kitty 模式下的 fontdue 像素 Toast 渲染
+    ├── launcher.rs          # 无参数 TUI 启动器
+    ├── playlist.rs          # 右侧分屏播放列表
+    ├── settings.rs          # config.toml 与收藏夹管理
+    └── history.rs           # 播放历史与断点记录
+```
+
+---
+
+## 许可
+
+MIT License

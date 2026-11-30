@@ -113,3 +113,5 @@ termpv/
 
 #### 第三梯队（底层硬核加固）
 - [ ] **VA-API 硬件解码可选项（`--hwdec auto/vaapi/no`）**：接入 `AVHWDeviceContext` 与 `av_hwframe_transfer_data` 加速 4K / 10-bit HEVC 解码，失败时无缝回退软解
+- [ ] **`o` 诊断面板显示当前 Kitty 传输模式**：在 `o` 键详细诊断浮层中明确标出当前是 `SHM (t=s)` 共享内存还是 `Base64 (t=d)` 回退模式
+- [ ] **Kitty 传输模式调试开关与启动参数文档**：增加 `--no-shm` 等启动参数用于强制回退测试，并编写专门的命令行/启动参数说明文档（类似 `KEYBINDINGS.md`）
