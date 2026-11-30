@@ -7,6 +7,7 @@ pub mod osd;
 pub mod pixel_osd;
 pub mod playlist;
 pub mod settings;
+pub mod text_width;
 
 pub use event::{drain_actions, PlayerAction};
 pub use guard::TerminalGuard;

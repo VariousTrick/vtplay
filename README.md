@@ -1,4 +1,8 @@
-# vtplay
+<p align="center">
+  <img src="assets/vtplay.svg" width="96" alt="vtplay logo" />
+</p>
+
+<h1 align="center">vtplay</h1>
 
 基于 Rust 与 FFmpeg 的终端视频播放器，支持 Kitty 图形协议及多种终端字符渲染模式，适合在本地终端、SSH 远程会话或搭配 `yazi` 等终端文件管理器原位播放视频。
 

@@ -5,6 +5,7 @@ use crate::tui::osd::{
     C_TEXT_MUTED, C_YELLOW,
 };
 use crate::tui::settings::{AppSettings, FavoriteItem, FavoritesManager, LoopMode};
+use crate::tui::text_width::{str_width, truncate_to_width};
 use std::fmt::Write as FmtWrite;
 
 /// 播放列表顶部三个 Tab 分区
@@ -379,9 +380,9 @@ impl PlaylistState {
                     C_TEXT_MUTED
                 };
 
-                let max_title_chars = inner_w.saturating_sub(4 + extra.chars().count());
-                let short_title = truncate_chars(&title, max_title_chars.max(6));
-                let used = 2 + short_title.chars().count() + extra.chars().count();
+                let max_title_w = inner_w.saturating_sub(3 + str_width(&extra));
+                let short_title = truncate_to_width(&title, max_title_w.max(6));
+                let used = 2 + str_width(&short_title) + str_width(&extra);
                 let pad = inner_w.saturating_sub(used);
 
                 let _ = write!(
@@ -398,7 +399,7 @@ impl PlaylistState {
                     PlaylistTab::History => " (暂无历史记录)",
                     PlaylistTab::Favorites => " (按 f 收藏当前视频)",
                 };
-                let short_msg = truncate_chars(empty_msg, inner_w);
+                let short_msg = truncate_to_width(empty_msg, inner_w);
                 let _ = write!(out, "{C_TEXT_MUTED}{short_msg}\x1b[K{C_RESET}");
             } else {
                 let _ = write!(out, "\x1b[K{C_RESET}");
@@ -408,8 +409,8 @@ impl PlaylistState {
         // 底部两行键位说明栏（term_h - 1, term_h）
         let r_help1 = (term_h as usize).saturating_sub(1);
         let r_help2 = term_h as usize;
-        let help1 = truncate_chars(" Shift+↑↓/jk:选  Shift+←→/1-3:栏", inner_w);
-        let help2 = truncate_chars(" Enter:播  a:连播  f:收藏  p:关", inner_w);
+        let help1 = truncate_to_width(" Shift+↑↓/jk:选  Shift+←→/1-3:栏", inner_w);
+        let help2 = truncate_to_width(" Enter:播  Del:删  a:连播  f:藏  p:关", inner_w);
         let _ = write!(
             out,
             "\x1b[{r_help1};{start_col}H{C_RESET}{C_TEXT_DIM}│{C_PEACH}{help1}\x1b[K{C_RESET}"
@@ -461,17 +462,6 @@ impl PlaylistState {
                 (item.title.clone(), playing, format!(" ★"))
             }
         }
-    }
-}
-
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else if max_chars > 3 {
-        format!("{}...", s.chars().take(max_chars - 3).collect::<String>())
-    } else {
-        s.chars().take(max_chars).collect()
     }
 }
 
