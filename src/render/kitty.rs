@@ -64,7 +64,6 @@ impl KittyRenderer {
         supported
     }
 
-    #[allow(dead_code)]
     pub fn is_shm_enabled(&self) -> bool {
         self.shm_supported
     }

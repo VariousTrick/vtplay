@@ -50,8 +50,10 @@ pub enum PlayerAction {
     /// 盲切下一集 / 上一集 (> / <)
     NextTrack,
     PrevTrack,
-    /// A-B 片段循环三态切换（预留接口）
+    /// A-B 片段循环三态切换
     AbLoop,
+    /// 弹出时间输入框精确跳转 (默认 g)
+    GotoTime,
     /// 播放倍速调节（相对增减，如 speed +0.1 / speed -0.1）
     AdjustSpeed(f32),
     /// 直接定速（如 speed =2.0 / speed =0.5）
@@ -278,6 +280,7 @@ pub fn parse_action(spec: &str) -> Option<PlayerAction> {
         "next" => Some(PlayerAction::NextTrack),
         "prev" => Some(PlayerAction::PrevTrack),
         "ab-loop" => Some(PlayerAction::AbLoop),
+        "goto-time" => Some(PlayerAction::GotoTime),
         "speed" => {
             let raw = arg?;
             if let Some(exact) = raw.strip_prefix('=') {
@@ -328,6 +331,7 @@ pub fn format_action(action: PlayerAction) -> String {
         PlayerAction::NextTrack => "next".to_string(),
         PlayerAction::PrevTrack => "prev".to_string(),
         PlayerAction::AbLoop => "ab-loop".to_string(),
+        PlayerAction::GotoTime => "goto-time".to_string(),
         PlayerAction::AdjustSpeed(d) if d >= 0.0 => format!("speed +{d:.2}"),
         PlayerAction::AdjustSpeed(d) => format!("speed {d:.2}"),
         PlayerAction::SetSpeed(s) => format!("speed ={s:.2}"),
@@ -374,6 +378,7 @@ pub fn describe_action(action: PlayerAction) -> String {
         PlayerAction::NextTrack => "下一集".to_string(),
         PlayerAction::PrevTrack => "上一集".to_string(),
         PlayerAction::AbLoop => "A-B 片段循环 (设A / 设B / 清除)".to_string(),
+        PlayerAction::GotoTime => "输入时间精确跳转 (如 12:34)".to_string(),
         PlayerAction::AdjustSpeed(d) if d >= 0.0 => format!("播放倍速 +{d:.2}x"),
         PlayerAction::AdjustSpeed(d) => format!("播放倍速 {d:.2}x"),
         PlayerAction::SetSpeed(s) => format!("直接设为 {s:.2}x 倍速"),
@@ -444,6 +449,7 @@ impl Default for KeyMap {
             (KeyCombo::new(F(1)), PlayerAction::ToggleHelp),
             // 释放出来的 l 与 [/] 留给 A-B 循环与倍速（默认步进 ±0.10x）
             (KeyCombo::new(Char('l')), PlayerAction::AbLoop),
+            (KeyCombo::new(Char('g')), PlayerAction::GotoTime),
             (KeyCombo::new(Char('[')), PlayerAction::SpeedDown),
             (KeyCombo::new(Char(']')), PlayerAction::SpeedUp),
         ];
@@ -546,6 +552,50 @@ pub fn drain_actions(
     Ok((actions, dropped))
 }
 
+/// 非阻塞排空原始按键事件（用于时间输入弹窗等文本输入状态）
+pub fn drain_raw_keys(initial_timeout: Duration) -> Result<Vec<KeyEvent>> {
+    let mut keys = Vec::new();
+    if !event::poll(initial_timeout)? {
+        return Ok(keys);
+    }
+    while event::poll(Duration::ZERO)? {
+        if let Event::Key(k) = event::read()? {
+            keys.push(k);
+        }
+    }
+    Ok(keys)
+}
+
+/// 解析用户输入的时间字符串，支持秒数（`90` / `90.5`）、`MM:SS`、`HH:MM:SS`
+pub fn parse_time_input(input: &str) -> Option<f64> {
+    let s = input.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = s.split(':').collect();
+    match parts.len() {
+        1 => parts[0].parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0),
+        2 => {
+            let m = parts[0].parse::<u64>().ok()?;
+            let sec = parts[1].parse::<f64>().ok()?;
+            if sec < 0.0 || sec >= 60.0 {
+                return None;
+            }
+            Some((m as f64) * 60.0 + sec)
+        }
+        3 => {
+            let h = parts[0].parse::<u64>().ok()?;
+            let m = parts[1].parse::<u64>().ok()?;
+            let sec = parts[2].parse::<f64>().ok()?;
+            if m >= 60 || sec < 0.0 || sec >= 60.0 {
+                return None;
+            }
+            Some((h as f64) * 3600.0 + (m as f64) * 60.0 + sec)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,6 +613,16 @@ mod tests {
         let back = parse_action("seek -3").unwrap();
         assert_eq!(back, PlayerAction::Seek(-3));
         assert_eq!(format_action(back), "seek -3");
+
+        let goto = parse_action("goto-time").unwrap();
+        assert_eq!(goto, PlayerAction::GotoTime);
+        assert_eq!(format_action(goto), "goto-time");
+
+        assert_eq!(parse_time_input("90"), Some(90.0));
+        assert_eq!(parse_time_input("12:34"), Some(754.0));
+        assert_eq!(parse_time_input("01:02:03"), Some(3723.0));
+        assert_eq!(parse_time_input("12:65"), None);
+        assert_eq!(parse_time_input(""), None);
     }
 
     #[test]

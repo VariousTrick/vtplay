@@ -5,7 +5,8 @@ use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, VtplayError};
 use crate::render::{buffer::RgbFrame, Layout, RenderEngine};
 use crate::tui::{
-    drain_actions, pixel_osd::PixelFontRenderer, AppSettings, FavoritesManager, HistoryManager,
+    drain_actions, drain_raw_keys, parse_time_input, pixel_osd::PixelFontRenderer, AppSettings,
+    FavoritesManager, HistoryManager,
     LoopMode, OsdState, PlayerAction, PlaylistEntry, PlaylistState, PlaylistTab, TerminalGuard,
 };
 use crossterm::terminal;
@@ -126,6 +127,7 @@ impl App {
         let _guard = TerminalGuard::new()?;
         let mut out_writer = BufWriter::with_capacity(8 * 1024 * 1024, stdout());
         let _ = self.render_engine.probe_kitty_shm(&mut out_writer);
+        self.osd_state.kitty_shm = self.render_engine.is_kitty_shm_enabled();
         let mut last_result = (0.0, 0.0);
 
         while self.running {
@@ -697,6 +699,55 @@ impl App {
         writer: &mut W,
     ) -> Result<bool> {
         let mut mode_changed = false;
+
+        if self.osd_state.goto_input.is_some() {
+            let keys = drain_raw_keys(Duration::from_millis(1))?;
+            for key in keys {
+                use crossterm::event::KeyCode;
+                match key.code {
+                    KeyCode::Esc => {
+                        self.osd_state.goto_input = None;
+                        self.needs_paused_redraw = true;
+                        break;
+                    }
+                    KeyCode::Enter => {
+                        if let Some(buf) = self.osd_state.goto_input.take() {
+                            if let Some(secs) = parse_time_input(&buf) {
+                                let max_target = (pipeline.duration() - 0.5).max(0.0);
+                                let target = secs.clamp(0.0, max_target);
+                                self.last_seek_at = Some(Instant::now());
+                                self.current_seek_gen += 1;
+                                self.pending_seek_snap = true;
+                                self.clock.seek_to(target);
+                                let _ = pipeline.seek(target, self.current_seek_gen, target);
+                                self.osd_state.current_secs = target;
+                                self.osd_state.trigger_seek(0);
+                            } else {
+                                self.osd_state
+                                    .trigger_notice("时间格式无效 (示例: 12:34 或 90)");
+                            }
+                            self.needs_paused_redraw = true;
+                        }
+                        break;
+                    }
+                    KeyCode::Backspace => {
+                        if let Some(buf) = &mut self.osd_state.goto_input {
+                            buf.pop();
+                        }
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() || c == ':' || c == '.' => {
+                        if let Some(buf) = &mut self.osd_state.goto_input {
+                            if buf.len() < 12 {
+                                buf.push(c);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(false);
+        }
+
         let (actions, dropped_paths) = drain_actions(Duration::from_millis(1), &self.settings.keymap)?;
 
         if !dropped_paths.is_empty() {
@@ -902,6 +953,10 @@ impl App {
                     self.osd_state.ab_loop = (None, None);
                     self.needs_paused_redraw = true;
                     self.osd_state.trigger_notice("🔄 已重置: 1.0x 原速 / 原画 / 无循环");
+                }
+                PlayerAction::GotoTime => {
+                    self.osd_state.goto_input = Some(String::new());
+                    self.needs_paused_redraw = true;
                 }
                 PlayerAction::AbLoop => {
                     let cur = pipeline

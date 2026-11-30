@@ -82,6 +82,7 @@ pub struct OsdState {
     pub volume: f32,
     pub muted: bool,
     pub mode: RenderMode,
+    pub kitty_shm: bool,
     pub fps: f64,
     pub dropped_frames: u64,
     pub buffered_secs: f64,
@@ -109,6 +110,9 @@ pub struct OsdState {
 
     /// A-B 片段循环起止时间 (None 表示未设定)
     pub ab_loop: (Option<f64>, Option<f64>),
+
+    /// 精确跳转时间输入缓冲 (Some 表示处于 g 键输入弹窗状态)
+    pub goto_input: Option<String>,
 
     /// 当前激活的瞬态动作浮层
     pub active_popup: Option<OsdPopup>,
@@ -149,6 +153,7 @@ impl Default for OsdState {
             volume: 1.0,
             muted: false,
             mode: RenderMode::Auto,
+            kitty_shm: false,
             fps: 0.0,
             dropped_frames: 0,
             buffered_secs: 0.0,
@@ -164,6 +169,7 @@ impl Default for OsdState {
             filter_label: None,
             speed: 1.0,
             ab_loop: (None, None),
+            goto_input: None,
             active_popup: None,
             is_visible: false,
             last_rendered_row: 0,
@@ -323,7 +329,8 @@ impl OsdState {
 
         let active_toast = self.active_popup.as_ref().map(|p| p.kind);
         let is_seek = matches!(active_toast, Some(OsdPopupKind::Seek { .. }));
-        let show_bottom = self.show_bottom_bar || self.paused || (self.osd_bar && is_seek);
+        let show_bottom =
+            self.goto_input.is_some() || self.show_bottom_bar || self.paused || (self.osd_bar && is_seek);
 
         // 2. 无任何通道需要显示：若上一帧可见则发出精准擦除序列并清理 Kitty 图层
         if !show_bottom && active_toast.is_none() && !self.show_stats {
@@ -377,7 +384,13 @@ impl OsdState {
             self.last_rendered_row = term_h;
             let _ = write!(out, "{C_RESET}\x1b[{term_h};1H\x1b[2K");
 
-            if self.show_bottom_bar {
+            if let Some(buf) = &self.goto_input {
+                let tot = format_duration(self.total_secs);
+                let _ = write!(
+                    out,
+                    " {C_CYAN}跳转至时间{C_RESET} {C_TEXT_MUTED}(MM:SS / HH:MM:SS / 秒, 总长 {tot}):{C_RESET} {C_TEXT_MAIN}{buf}_{C_RESET}   {C_TEXT_DIM}[Enter 确认 / Esc 取消]{C_RESET}"
+                );
+            } else if self.show_bottom_bar {
                 self.render_stats_hud(&mut out, term_w);
             } else {
                 self.render_pause_hud(&mut out, term_w);
@@ -561,7 +574,13 @@ impl OsdState {
     /// 渲染左上角详细诊断信息面板（按 o 键呼出，对齐 mpv stats 信息结构，500ms 节流）
     fn render_diag_overlay(&self, out: &mut String, term_w: u16, term_h: u16) -> u16 {
         let mode_desc = match self.mode {
-            RenderMode::Kitty => "Kitty (GPU)",
+            RenderMode::Kitty => {
+                if self.kitty_shm {
+                    "Kitty (SHM t=s)"
+                } else {
+                    "Kitty (Base64)"
+                }
+            }
             RenderMode::HalfBlock => "HalfBlock",
             RenderMode::Braille => "Braille (2×4)",
             RenderMode::Ascii => "ASCII",

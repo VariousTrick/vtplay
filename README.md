@@ -143,9 +143,11 @@ src/
     ├── event.rs             # 键盘事件排空、按键映射与拖放解析
     ├── osd.rs               # 底部控制条、左上角诊断面板与气泡提示
     ├── pixel_osd.rs         # Kitty 模式下的 fontdue 像素 Toast 渲染
-    ├── launcher.rs          # 无参数 TUI 启动器
+    ├── launcher.rs          # 无参数 TUI 启动器状态与交互逻辑
+    ├── launcher_ui.rs       # 基于 ratatui 的启动器纯 UI 视图层
     ├── playlist.rs          # 右侧分屏播放列表
     ├── settings.rs          # config.toml 与收藏夹管理
+    ├── text_width.rs        # 基于 unicode-width 的显示列宽对齐工具
     └── history.rs           # 播放历史与断点记录
 ```
 

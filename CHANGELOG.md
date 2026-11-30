@@ -14,7 +14,10 @@
   - **精准向后关键帧重寻址（`src/core/demuxer.rs`）**：`Demuxer::seek` 优先使用 `video_stream_index` 配合 `av_seek_frame(..., AVSEEK_FLAG_BACKWARD)` 对齐视频流关键帧，解决跨缓存向后跳转落到音频包导致回跳弹回的问题。
 - **Kitty POSIX 共享内存传输（`t=s`）**：
   - 在 `src/render/kitty.rs`、`src/render/mod.rs` 与 `src/app.rs` 新增启动期 `a=q` 能力探测与 POSIX `shm_open` 共享内存传输通道，支持时避开 Base64 编码与高吞吐 PTY 写入，不支持时自动回退 Base64。
-- **OSD 状态栏修复**：恢复 `Tab` 底部状态栏中的 `FPS` 实时显示（`src/tui/osd.rs`）。
+- **OSD 与交互体验升级**：
+  - 恢复 `Tab` 底部状态栏中的 `FPS` 实时显示，`o` 诊断面板明确显示 Kitty 当前传输模式（`Kitty (SHM t=s)` / `Kitty (Base64)`）；
+  - 新增可自定义键位的时间输入精确跳转（`goto-time`，默认 `g` 键，支持 `MM:SS` / `HH:MM:SS` / 秒数）；
+  - 基于 `ratatui` 与 `unicode-width` 重构启动器为“纯状态逻辑 + 纯 UI 视图”分离结构（`launcher.rs` + `launcher_ui.rs`），解决中英文混排表格与双栏边框对齐问题，并在文件浏览器右栏新增直观的待播队列增删操作。
 
 ---
 

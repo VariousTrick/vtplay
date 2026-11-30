@@ -101,6 +101,11 @@ impl RenderEngine {
         self.kitty.probe_shm_support(writer)
     }
 
+    /// 查询 Kitty 渲染器当前是否启用了共享内存传输 (t=s)
+    pub fn is_kitty_shm_enabled(&self) -> bool {
+        self.kitty.is_shm_enabled()
+    }
+
     /// 循环切换 3D LUT 色彩风格滤镜
     pub fn cycle_filter(&mut self) -> (ColorFilterPreset, u16) {
         let preset = self.filter.cycle_preset();
