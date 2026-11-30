@@ -20,13 +20,13 @@ vtplay [OPTIONS] [FILE]
 | :--- | :--- | :--- | :--- | :--- |
 | `[FILE]` | - | 路径或 URL | 无（进启动器） | 本地媒体文件路径、目录或 `http://` / `https://` / `rtsp://` / `rtmp://` 直链 |
 | `--start` | - | `<SECONDS>` (`f64`) | 无 | 从指定秒数开始播放（可用于跳过片头或手动续播） |
-| `--mode` | `-m` | `auto` / `kitty` / `sixel` / `half-block` / `braille` / `ascii` | `auto` | 初始渲染模式；注：`sixel` 目前为占位选项，会回退到 `half-block` |
+| `--mode` | `-m` | `auto` / `kitty` / `sixel` / `half-block` / `braille` / `ascii` | 跟随配置（初始 `auto`） | 初始渲染模式；注：`sixel` 目前为占位选项，会回退到 `half-block` |
 | `--filter` | `-f` | `original` / `skin-glow` / `sin-city-red` / `cyber-blue` / `noir-bw` / `teal-orange` / `custom-hue` | `original` | 初始 3D LUT 色彩风格滤镜（播放中可按 `c` 轮换） |
-| `--volume` | - | `<VOLUME>` (`f32`) | `1.0` | 初始音量（范围 `0.0` ~ `2.0`） |
+| `--volume` | - | `<VOLUME>` (`f32`) | 跟随配置（初始 `1.0`） | 初始音量（范围 `0.0` ~ `2.0`） |
 | `--mute` | - | 开关 | `false` | 静音启动 |
 | `--loop` | `-l` | 开关 | `false` | 循环播放当前媒体 |
 | `--no-audio` | - | 开关 | `false` | 禁用音频输出（无声视频或仅测画面时使用，时钟回退单调时钟） |
-| `--hwdec` | - | `auto` / `vaapi` / `cuda` / `vulkan` / `no` | `auto` | 硬件解码偏好；`auto` 按顺序探测可用硬件驱动，不可用或编码不支持时自动回退 CPU 软解 |
+| `--hwdec` | - | `auto` / `vaapi` / `cuda` / `vulkan` / `no` | 跟随配置（初始 `auto`） | 硬件解码偏好；`auto` 按顺序探测可用硬件驱动，不可用或编码不支持时自动回退 CPU 软解 |
 | `--no-hwaccel` | - | 开关 | `false` | 强制禁用硬件加速（等价于 `--hwdec no`） |
 | `--debug` | `-d` | 开关 | `false` | 启用调试日志，默认写入当前目录 `vtplay.log` |
 | `--log` | - | `<LOG_FILE>` | 无 | 将调试日志输出到指定文件路径（隐含开启日志） |
@@ -37,9 +37,9 @@ vtplay [OPTIONS] [FILE]
 
 ## 3. CLI 参数与 `config.toml` 优先级
 
-1. **所有命令行参数均为一次性覆盖**：通过命令行传入的 `--hwdec`、`--no-hwaccel`、`--mode`、`--filter`、`--volume` 等参数仅对本次启动生效，不会覆盖 `~/.config/vtplay/config.toml`（带 `--hwdec` / `--no-hwaccel` 启动时，播放中按 `h` 切换也仅在本次会话临时生效）。
-2. **未传 `--hwdec` / `--no-hwaccel` 时**：自动沿用 `~/.config/vtplay/config.toml` 中 `[general].hwdec` 的持久化配置（默认 `auto`）。
-2. **自定义键位与 OSD 外观**：
+1. **所有命令行参数均为一次性覆盖**：通过命令行显式传入的 `--hwdec`、`--no-hwaccel`、`--mode`、`--filter`、`--volume` 等参数（哪怕显式传入与默认值相同的 `--mode auto`、`--volume 1.0`、`--hwdec auto`）仅对本次启动生效，不会覆盖 `~/.config/vtplay/config.toml`（带 `--hwdec` / `--no-hwaccel` 启动时，播放中按 `h` 切换也仅在本次会话临时生效）。
+2. **未传 `--mode` / `--volume` / `--hwdec` 时**：自动沿用 `~/.config/vtplay/config.toml` 中的持久化配置。
+3. **自定义键位与 OSD 外观**：
    - 全部由 `~/.config/vtplay/config.toml` 控制（详见 [KEYBINDINGS.md](KEYBINDINGS.md)），未列出的项目自动沿用内置默认值。
 
 ---

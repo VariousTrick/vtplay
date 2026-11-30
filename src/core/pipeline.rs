@@ -65,7 +65,7 @@ impl PlaybackPipeline {
             if let Some(audio_stream) = demuxer.audio_stream() {
                 match AudioPlayer::new() {
                     Ok(player) => {
-                        player.set_volume(config.volume);
+                        player.set_volume(config.effective_volume(1.0));
                         player.set_mute(config.mute);
 
                         match AudioDecoder::new(&audio_stream, player.sample_rate(), player.channels()) {

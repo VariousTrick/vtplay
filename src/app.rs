@@ -55,17 +55,11 @@ impl App {
     pub fn with_playlist(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) -> Self {
         let settings = AppSettings::load();
         let mut effective_config = config;
-        if effective_config.render_mode == RenderMode::Auto {
-            effective_config.render_mode = settings.default_render_mode;
-        }
-        if (effective_config.volume - 1.0).abs() < 1e-4 {
-            effective_config.volume = settings.default_volume;
-        }
-        let mut osd = OsdState::new(
-            effective_config.render_mode,
-            effective_config.volume,
-            effective_config.mute,
-        );
+        let eff_mode = effective_config.effective_render_mode(settings.default_render_mode);
+        let eff_vol = effective_config.effective_volume(settings.default_volume);
+        effective_config.render_mode = Some(eff_mode);
+        effective_config.volume = Some(eff_vol);
+        let mut osd = OsdState::new(eff_mode, eff_vol, effective_config.mute);
         osd.osd_font_size = settings.osd_font_size;
         osd.osd_position = settings.osd_position;
         osd.osd_bar = settings.osd_bar;
@@ -79,10 +73,7 @@ impl App {
         };
 
         Self {
-            render_engine: RenderEngine::new(
-                effective_config.render_mode,
-                effective_config.color_filter,
-            ),
+            render_engine: RenderEngine::new(eff_mode, effective_config.color_filter),
             config: effective_config,
             clock: MasterClock::new(),
             osd_state: osd,
@@ -900,16 +891,20 @@ impl App {
                     self.pending_seek_snap = true;
                     self.config.hwdec = Some(next_mode);
                     self.config.no_hwaccel = next_mode == crate::config::HwdecMode::No;
-                    if !self.config.cli_hwdec_override {
+                    let saved_ok = if !self.config.cli_hwdec_override {
                         self.settings.hwdec = next_mode;
-                        let _ = self.settings.save();
-                    }
+                        self.settings.save().is_ok()
+                    } else {
+                        true
+                    };
                     pipeline.switch_hwdec(next_mode, cur_pts, self.current_seek_gen);
-                    let notice = match (next_mode, self.config.cli_hwdec_override) {
-                        (crate::config::HwdecMode::No, false) => "解码切换: S/W (已记住偏好)",
-                        (crate::config::HwdecMode::No, true) => "解码切换: S/W (仅本次临时生效)",
-                        (_, false) => "解码切换: H/W 自动 (已记住偏好)",
-                        (_, true) => "解码切换: H/W 自动 (仅本次临时生效)",
+                    let notice = match (next_mode, self.config.cli_hwdec_override, saved_ok) {
+                        (crate::config::HwdecMode::No, false, true) => "解码切换: S/W (已记住偏好)",
+                        (crate::config::HwdecMode::No, false, false) => "解码切换: S/W (保存配置失败，仅本次生效)",
+                        (crate::config::HwdecMode::No, true, _) => "解码切换: S/W (仅本次临时生效)",
+                        (_, false, true) => "解码切换: H/W 自动 (已记住偏好)",
+                        (_, false, false) => "解码切换: H/W 自动 (保存配置失败，仅本次生效)",
+                        (_, true, _) => "解码切换: H/W 自动 (仅本次临时生效)",
                     };
                     self.osd_state.trigger_notice(notice);
                 }

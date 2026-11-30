@@ -95,17 +95,17 @@ pub struct Config {
     #[arg(long = "start", value_name = "SECONDS")]
     pub start: Option<f64>,
 
-    /// 初始渲染模式 (auto, kitty, sixel, half-block, ascii)
-    #[arg(short = 'm', long = "mode", value_enum, default_value_t = RenderMode::Auto)]
-    pub render_mode: RenderMode,
+    /// 初始渲染模式 (auto, kitty, sixel, half-block, braille, ascii)；未显式指定时跟随 config.toml
+    #[arg(short = 'm', long = "mode", value_enum)]
+    pub render_mode: Option<RenderMode>,
 
     /// 初始色彩风格滤镜 (original, skin-glow, sin-city-red, cyber-blue, noir-bw, teal-orange, custom-hue)
     #[arg(short = 'f', long = "filter", value_enum, default_value_t = ColorFilterPreset::Original)]
     pub color_filter: ColorFilterPreset,
 
-    /// 初始音量 (0.0 到 2.0，默认为 1.0)
-    #[arg(long = "volume", default_value_t = 1.0)]
-    pub volume: f32,
+    /// 初始音量 (0.0 到 2.0)；未显式指定时跟随 config.toml
+    #[arg(long = "volume")]
+    pub volume: Option<f32>,
 
     /// 静音启动
     #[arg(long = "mute", default_value_t = false)]
@@ -151,5 +151,47 @@ impl Config {
         } else {
             self.hwdec.unwrap_or(HwdecMode::Auto)
         }
+    }
+
+    pub fn effective_render_mode(&self, default: RenderMode) -> RenderMode {
+        self.render_mode.unwrap_or(default)
+    }
+
+    pub fn effective_volume(&self, default: f32) -> f32 {
+        self.volume.unwrap_or(default).clamp(0.0, 2.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cli_explicit_defaults_distinguished_from_omitted() {
+        let omitted = Config::try_parse_from(["vtplay", "a.mp4"]).unwrap();
+        assert_eq!(omitted.render_mode, None);
+        assert_eq!(omitted.volume, None);
+        assert_eq!(omitted.hwdec, None);
+        assert!(!omitted.has_cli_hwdec_override());
+        assert_eq!(omitted.effective_render_mode(RenderMode::HalfBlock), RenderMode::HalfBlock);
+        assert!((omitted.effective_volume(0.5) - 0.5).abs() < 1e-6);
+
+        let explicit = Config::try_parse_from([
+            "vtplay",
+            "a.mp4",
+            "--mode",
+            "auto",
+            "--volume",
+            "1.0",
+            "--hwdec",
+            "auto",
+        ])
+        .unwrap();
+        assert_eq!(explicit.render_mode, Some(RenderMode::Auto));
+        assert_eq!(explicit.volume, Some(1.0));
+        assert_eq!(explicit.hwdec, Some(HwdecMode::Auto));
+        assert!(explicit.has_cli_hwdec_override());
+        assert_eq!(explicit.effective_render_mode(RenderMode::HalfBlock), RenderMode::Auto);
+        assert!((explicit.effective_volume(0.5) - 1.0).abs() < 1e-6);
     }
 }

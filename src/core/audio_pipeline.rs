@@ -226,3 +226,17 @@ fn trim_history(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sub_buffered_saturates_without_underflow() {
+        let buf = AtomicUsize::new(1024);
+        sub_buffered(&buf, 400);
+        assert_eq!(buf.load(Ordering::Relaxed), 624);
+        sub_buffered(&buf, 2000);
+        assert_eq!(buf.load(Ordering::Relaxed), 0);
+    }
+}
