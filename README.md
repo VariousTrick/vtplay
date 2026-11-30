@@ -103,6 +103,7 @@ play = [
 - 开发中遇到的实际问题与排障记录：[ENGINEERING_NOTES.md](ENGINEERING_NOTES.md)
 - 版本变更记录：[CHANGELOG.md](CHANGELOG.md)
 - 后续待办计划：[PLAN.md](PLAN.md)
+- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
 
 ---
 
