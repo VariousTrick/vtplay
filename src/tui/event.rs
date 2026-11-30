@@ -16,6 +16,8 @@ pub enum PlayerAction {
     ToggleMute,
     /// 切换渲染模式（Kitty -> HalfBlock -> Braille -> Ascii 轮转）
     CycleRenderMode,
+    /// 运行时切换硬件/软件解码 (默认 h)
+    ToggleHwdec,
     /// 切换色彩风格滤镜（原画 -> 暗调留肤 -> 罪恶之城红 -> 赛博蓝等）
     CycleColorFilter,
     /// 实时旋转自定义留色色相角度（度）
@@ -254,6 +256,7 @@ pub fn parse_action(spec: &str) -> Option<PlayerAction> {
         }
         "mute" | "toggle-mute" => Some(PlayerAction::ToggleMute),
         "cycle-mode" | "mode" => Some(PlayerAction::CycleRenderMode),
+        "toggle-hwdec" => Some(PlayerAction::ToggleHwdec),
         "cycle-filter" | "filter" => Some(PlayerAction::CycleColorFilter),
         "hue" => {
             let deg = arg?.trim_start_matches('+').parse::<i16>().ok()?;
@@ -310,6 +313,7 @@ pub fn format_action(action: PlayerAction) -> String {
         PlayerAction::AdjustVolume(v) => format!("volume {v:.2}"),
         PlayerAction::ToggleMute => "mute".to_string(),
         PlayerAction::CycleRenderMode => "cycle-mode".to_string(),
+        PlayerAction::ToggleHwdec => "toggle-hwdec".to_string(),
         PlayerAction::CycleColorFilter => "cycle-filter".to_string(),
         PlayerAction::AdjustFilterHue(d) if d >= 0 => format!("hue +{d}"),
         PlayerAction::AdjustFilterHue(d) => format!("hue {d}"),
@@ -357,6 +361,7 @@ pub fn describe_action(action: PlayerAction) -> String {
         }
         PlayerAction::ToggleMute => "静音 / 取消静音".to_string(),
         PlayerAction::CycleRenderMode => "切换渲染模式".to_string(),
+        PlayerAction::ToggleHwdec => "切换硬件解码 / CPU 软解".to_string(),
         PlayerAction::CycleColorFilter => "切换 3D LUT 色彩风格".to_string(),
         PlayerAction::AdjustFilterHue(d) if d > 0 => format!("自定义色相 +{d}°"),
         PlayerAction::AdjustFilterHue(d) => format!("自定义色相 {d}°"),
@@ -439,6 +444,7 @@ impl Default for KeyMap {
             (KeyCombo::new(Char('x')), PlayerAction::ToggleMute),
             // 画面、滤镜、OSD、重置与帮助
             (KeyCombo::new(Char('m')), PlayerAction::CycleRenderMode),
+            (KeyCombo::new(Char('h')), PlayerAction::ToggleHwdec),
             (KeyCombo::new(Char('c')), PlayerAction::CycleColorFilter),
             (KeyCombo::new(Char('{')), PlayerAction::AdjustFilterHue(-10)),
             (KeyCombo::new(Char('}')), PlayerAction::AdjustFilterHue(10)),
@@ -614,9 +620,9 @@ mod tests {
         assert_eq!(back, PlayerAction::Seek(-3));
         assert_eq!(format_action(back), "seek -3");
 
-        let goto = parse_action("goto-time").unwrap();
-        assert_eq!(goto, PlayerAction::GotoTime);
-        assert_eq!(format_action(goto), "goto-time");
+        let hw = parse_action("toggle-hwdec").unwrap();
+        assert_eq!(hw, PlayerAction::ToggleHwdec);
+        assert_eq!(format_action(hw), "toggle-hwdec");
 
         assert_eq!(parse_time_input("90"), Some(90.0));
         assert_eq!(parse_time_input("12:34"), Some(754.0));

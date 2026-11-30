@@ -21,6 +21,68 @@ pub enum RenderMode {
     Ascii,
 }
 
+/// 支持的硬件解码后端模式（运行时自动探测，不可用时自动回退 CPU 软解）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
+pub enum HwdecMode {
+    /// 自动探测可用硬件加速（VA-API -> CUDA -> Vulkan），不可用则回退软解
+    #[default]
+    Auto,
+    /// VA-API（Intel / AMD Linux 通用）
+    Vaapi,
+    /// CUDA / NVDEC（NVIDIA）
+    Cuda,
+    /// Vulkan Video
+    Vulkan,
+    /// 强制禁用硬解（纯 CPU 软解）
+    No,
+}
+
+impl HwdecMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Vaapi => "vaapi",
+            Self::Cuda => "cuda",
+            Self::Vulkan => "vulkan",
+            Self::No => "no",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "vaapi" => Some(Self::Vaapi),
+            "cuda" | "nvdec" => Some(Self::Cuda),
+            "vulkan" => Some(Self::Vulkan),
+            "no" | "off" | "false" | "sw" => Some(Self::No),
+            _ => None,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (自动探测)",
+            Self::Vaapi => "VA-API (Intel/AMD)",
+            Self::Cuda => "CUDA (NVIDIA)",
+            Self::Vulkan => "Vulkan Video",
+            Self::No => "No (纯软解)",
+        }
+    }
+
+    pub fn cycle(self, forward: bool) -> Self {
+        let order = [Self::Auto, Self::Vaapi, Self::Cuda, Self::Vulkan, Self::No];
+        let pos = order.iter().position(|&m| m == self).unwrap_or(0);
+        let next = if forward {
+            (pos + 1) % order.len()
+        } else if pos == 0 {
+            order.len() - 1
+        } else {
+            pos - 1
+        };
+        order[next]
+    }
+}
+
 /// vtplay 命令行参数定义
 #[derive(Debug, Parser, Clone)]
 #[command(name = "vtplay", version, about = "高性能多模式终端视频播放器", long_about = None)]
@@ -57,7 +119,11 @@ pub struct Config {
     #[arg(long = "no-audio", default_value_t = false)]
     pub no_audio: bool,
 
-    /// 强制禁用硬件加速（默认尝试启用 VA-API 等）
+    /// 硬件解码后端 (auto, vaapi, cuda, vulkan, no)
+    #[arg(long = "hwdec", value_enum, default_value_t = HwdecMode::Auto)]
+    pub hwdec: HwdecMode,
+
+    /// 强制禁用硬件加速（等价于 --hwdec=no）
     #[arg(long = "no-hwaccel", default_value_t = false)]
     pub no_hwaccel: bool,
 
@@ -68,4 +134,14 @@ pub struct Config {
     /// 自定义日志文件输出路径
     #[arg(long = "log", value_name = "LOG_FILE")]
     pub log_file: Option<PathBuf>,
+}
+
+impl Config {
+    pub fn effective_hwdec(&self) -> HwdecMode {
+        if self.no_hwaccel {
+            HwdecMode::No
+        } else {
+            self.hwdec
+        }
+    }
 }

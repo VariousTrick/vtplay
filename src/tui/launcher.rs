@@ -416,37 +416,41 @@ impl Launcher {
                         self.screen = LauncherScreen::MainMenu { selected: 3 };
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 9 } else { *selected - 1 };
+                        *selected = if *selected == 0 { 10 } else { *selected - 1 };
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 10;
+                        *selected = (*selected + 1) % 11;
                     }
                     KeyCode::Left => {
                         if *selected == 3 {
+                            self.settings.hwdec = self.settings.hwdec.cycle(false);
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 4 {
                             self.settings.default_volume =
                                 (self.settings.default_volume - 0.05).clamp(0.1, 2.0);
                             let _ = self.settings.save();
                             *saved_notice = true;
-                        } else if *selected == 4 {
+                        } else if *selected == 5 {
                             self.settings.speed_step =
                                 ((self.settings.speed_step - 0.05) * 100.0).round() / 100.0;
                             self.settings.speed_step = self.settings.speed_step.clamp(0.05, 1.0);
                             let _ = self.settings.save();
                             *saved_notice = true;
-                        } else if *selected == 5 {
+                        } else if *selected == 6 {
                             self.settings.osd_font_size =
                                 (self.settings.osd_font_size - 2.0).clamp(14.0, 64.0);
                             let _ = self.settings.save();
                             *saved_notice = true;
-                        } else if *selected == 6 {
+                        } else if *selected == 7 {
                             self.settings.osd_position = self.settings.osd_position.toggle();
                             let _ = self.settings.save();
                             *saved_notice = true;
-                        } else if *selected == 7 {
+                        } else if *selected == 8 {
                             self.settings.osd_bar = !self.settings.osd_bar;
                             let _ = self.settings.save();
                             *saved_notice = true;
-                        } else if *selected == 8 {
+                        } else if *selected == 9 {
                             self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
                             let _ = self.settings.save();
                             *saved_notice = true;
@@ -472,28 +476,31 @@ impl Launcher {
                                     cycle_render_mode_setting(self.settings.default_render_mode, true);
                             }
                             3 => {
+                                self.settings.hwdec = self.settings.hwdec.cycle(true);
+                            }
+                            4 => {
                                 self.settings.default_volume =
                                     (self.settings.default_volume + 0.05).clamp(0.1, 2.0);
                             }
-                            4 => {
+                            5 => {
                                 self.settings.speed_step =
                                     ((self.settings.speed_step + 0.05) * 100.0).round() / 100.0;
                                 self.settings.speed_step = self.settings.speed_step.clamp(0.05, 1.0);
                             }
-                            5 => {
+                            6 => {
                                 self.settings.osd_font_size =
                                     (self.settings.osd_font_size + 2.0).clamp(14.0, 64.0);
                             }
-                            6 => {
+                            7 => {
                                 self.settings.osd_position = self.settings.osd_position.toggle();
                             }
-                            7 => {
+                            8 => {
                                 self.settings.osd_bar = !self.settings.osd_bar;
                             }
-                            8 => {
+                            9 => {
                                 self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
                             }
-                            9 => {}
+                            10 => {}
                             _ => {}
                         }
                         let _ = self.settings.save();

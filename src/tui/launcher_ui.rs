@@ -451,10 +451,10 @@ fn draw_history(f: &mut Frame, items: &[HistoryItem], selected: usize) {
 }
 
 fn draw_settings(f: &mut Frame, selected: usize, saved_notice: bool, settings: &AppSettings) {
-    let area = centered_rect(f.area(), 84, 18);
+    let area = centered_rect(f.area(), 84, 19);
     let chunks = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(12),
+        Constraint::Length(13),
         Constraint::Length(2),
     ])
     .split(area);
@@ -484,6 +484,7 @@ fn draw_settings(f: &mut Frame, selected: usize, saved_notice: bool, settings: &
         ("列表循环模式", settings.loop_mode.display_name().to_string()),
         ("单播自动扫同目录", if settings.auto_scan_dir { "开启" } else { "关闭" }.to_string()),
         ("默认视频渲染模式", mode_lbl.to_string()),
+        ("硬件解码 (--hwdec)", settings.hwdec.display_name().to_string()),
         ("默认启动音量 (←/→)", format!("{vol_pct}%")),
         ("倍速步进 (←/→)", format!("{:.2}x", settings.speed_step)),
         ("OSD 像素字号 (←/→)", format!("{:.0} px", settings.osd_font_size)),

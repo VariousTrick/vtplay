@@ -222,6 +222,7 @@ impl App {
             .to_string();
         self.osd_state.source_width = pipeline.source_width();
         self.osd_state.source_height = pipeline.source_height();
+        self.osd_state.decode_label = pipeline.decode_label();
 
         let start_opt = entry.start_pts.or(self.config.start);
         if let Some(start_secs) = start_opt {
@@ -885,6 +886,25 @@ impl App {
                     }
                     self.osd_state.trigger_pause(self.osd_state.paused);
                 }
+                PlayerAction::ToggleHwdec => {
+                    let cur = pipeline.decode_label();
+                    let next_mode = if cur.starts_with("H/W") {
+                        crate::config::HwdecMode::No
+                    } else {
+                        crate::config::HwdecMode::Auto
+                    };
+                    let cur_pts = pipeline
+                        .current_audio_pts()
+                        .unwrap_or_else(|| self.clock.current_time());
+                    self.current_seek_gen += 1;
+                    self.pending_seek_snap = true;
+                    pipeline.switch_hwdec(next_mode, cur_pts, self.current_seek_gen);
+                    self.osd_state.trigger_notice(if next_mode == crate::config::HwdecMode::No {
+                        "解码切换: S/W (CPU 软解)"
+                    } else {
+                        "解码切换: 尝试硬件加速 (H/W)"
+                    });
+                }
                 PlayerAction::CycleRenderMode => {
                     let new_mode = self.render_engine.cycle_mode();
                     self.osd_state.mode = new_mode;
@@ -1072,6 +1092,7 @@ impl App {
         self.osd_state.buffered_bytes = buf_bytes;
         self.osd_state.fps = self.clock.fps();
         self.osd_state.dropped_frames = self.clock.dropped_frames();
+        self.osd_state.decode_label = pipeline.decode_label();
         self.osd_state.mode = self.render_engine.current_mode();
         if let Ok(ws) = terminal::window_size() {
             if ws.columns > 0 && ws.rows > 0 && ws.width > 0 && ws.height > 0 {

@@ -1,5 +1,5 @@
 // 持久化用户设置（config.toml / 键位映射 / 自动连播 / 扫描同目录）与收藏夹管理模块
-use crate::config::RenderMode;
+use crate::config::{HwdecMode, RenderMode};
 use crate::error::Result;
 use crate::tui::event::{format_action, parse_action, parse_key_combo, KeyMap};
 use crate::tui::history::HistoryManager;
@@ -258,6 +258,8 @@ pub struct AppSettings {
     pub auto_scan_dir: bool,
     /// 默认渲染模式
     pub default_render_mode: RenderMode,
+    /// 硬件解码偏好 (auto / vaapi / cuda / vulkan / no)
+    pub hwdec: HwdecMode,
     /// 默认启动音量 (0.1 ~ 2.0)
     pub default_volume: f32,
     /// 默认倍速步进（按 [ / ] 时每次增减幅度，默认 0.10x）
@@ -289,6 +291,7 @@ impl Default for AppSettings {
             loop_mode: LoopMode::Sequential,
             auto_scan_dir: true,
             default_render_mode: RenderMode::Auto,
+            hwdec: HwdecMode::Auto,
             default_volume: 1.0,
             speed_step: 0.10,
             osd_font: String::new(),
@@ -356,6 +359,7 @@ impl AppSettings {
         out.push_str(&format!("auto_next = {}\n", self.auto_next));
         out.push_str(&format!("auto_scan_dir = {}\n", self.auto_scan_dir));
         out.push_str(&format!("default_render_mode = \"{mode_str}\"\n"));
+        out.push_str(&format!("hwdec = \"{}\"\n", self.hwdec.as_str()));
         out.push_str(&format!("default_volume = {:.2}\n", self.default_volume));
         out.push_str(&format!("speed_step = {:.2}\n\n", self.speed_step));
 
@@ -452,6 +456,11 @@ impl AppSettings {
                             "ascii" => RenderMode::Ascii,
                             _ => RenderMode::Auto,
                         };
+                    }
+                    "hwdec" => {
+                        if let Some(h) = HwdecMode::from_str(&unquote_toml(val)) {
+                            settings.hwdec = h;
+                        }
                     }
                     "default_volume" => {
                         if let Ok(v) = val.parse::<f32>() {

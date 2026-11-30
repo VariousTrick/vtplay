@@ -1,11 +1,11 @@
 // 多线程高并发媒体解复用与音视频管线协调器
 // 视频解码与关键帧跳转见 `video_pipeline.rs`，音频按需解码与时钟对齐见 `audio_pipeline.rs`
 use crate::audio::{AudioDecoder, AudioPlayer};
-use crate::config::Config;
+use crate::config::{Config, HwdecMode};
 use crate::core::audio_pipeline::{self, AudioCmd};
 use crate::core::decoder::VideoDecoder;
 use crate::core::demuxer::{Demuxer, StreamKind};
-use crate::core::video_pipeline::{self, VideoCmd};
+use crate::core::video_pipeline::{self, SendVideoParams, VideoCmd};
 use crate::error::{Result, VtplayError};
 use crate::render::buffer::RgbFrame;
 use ffmpeg_next::Packet;
@@ -29,6 +29,7 @@ pub struct PlaybackPipeline {
     duration_secs: f64,
     source_w: u32,
     source_h: u32,
+    decode_label: Arc<Mutex<String>>,
     audio_player: Option<Arc<AudioPlayer>>,
 
     // 线程安全队列与状态
@@ -95,11 +96,13 @@ impl PlaybackPipeline {
             (None, None)
         };
 
-        // 2. 初始化视频解码器
+        // 2. 初始化视频解码器（按 --hwdec 尝试硬解，失败自动回退软解）
         let video_stream = demuxer.video_stream()?;
-        let video_decoder = VideoDecoder::new(&video_stream)?;
+        let video_params = SendVideoParams(video_stream.parameters());
+        let video_decoder = VideoDecoder::new(&video_stream, config.effective_hwdec())?;
         let source_w = video_decoder.source_width();
         let source_h = video_decoder.source_height();
+        let decode_label = Arc::new(Mutex::new(video_decoder.decode_label()));
 
         // 3. 构建线程间通信通道与共享环形缓冲
         let path_str = path.as_ref().to_string_lossy();
@@ -175,12 +178,15 @@ impl PlaybackPipeline {
             let frame_queue = Arc::clone(&frame_queue);
             let target_res = Arc::clone(&target_res);
             let audio_cmd_tx = audio_cmd_tx.clone();
+            let decode_label_clone = Arc::clone(&decode_label);
 
             thread::Builder::new()
                 .name("vtplay-vdecode".into())
                 .spawn(move || {
                     video_pipeline::run_video_worker(
                         video_decoder,
+                        video_params,
+                        decode_label_clone,
                         video_packet_rx,
                         video_cmd_rx,
                         audio_cmd_tx,
@@ -220,6 +226,7 @@ impl PlaybackPipeline {
             duration_secs,
             source_w,
             source_h,
+            decode_label,
             audio_player,
             frame_queue,
             target_res,
@@ -474,6 +481,20 @@ impl PlaybackPipeline {
 
     pub fn source_height(&self) -> u32 {
         self.source_h
+    }
+
+    pub fn decode_label(&self) -> String {
+        self.decode_label
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "S/W".to_string())
+    }
+
+    /// 播放过程中动态切换硬件/软件解码模式
+    pub fn switch_hwdec(&self, mode: HwdecMode, current_pts: f64, generation: u64) {
+        let _ = self
+            .video_cmd_tx
+            .send(VideoCmd::SwitchHwdec(mode, current_pts, generation));
     }
 
     pub fn is_eof(&self) -> bool {

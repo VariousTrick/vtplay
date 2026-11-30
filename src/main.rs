@@ -31,15 +31,24 @@ fn main() {
     if let Some(file) = &config.file {
         // 命令行显式指定文件/目录/URL：按设置决定是否扫描目录或同目录兄弟视频
         let settings = AppSettings::load();
-        let (queue, start_idx) = build_cli_playlist(file, config.start, settings.auto_scan_dir);
-        play_queue(config, queue, start_idx);
+        let mut launch_cfg = config.clone();
+        if !launch_cfg.no_hwaccel && launch_cfg.hwdec == config::HwdecMode::Auto {
+            launch_cfg.hwdec = settings.hwdec;
+        }
+        let (queue, start_idx) = build_cli_playlist(file, launch_cfg.start, settings.auto_scan_dir);
+        play_queue(launch_cfg, queue, start_idx);
     } else {
         // 未指定参数：进入交互式 TUI 启动器菜单
         let mut launcher = Launcher::new();
         loop {
             match launcher.run() {
                 Ok(Some(target)) => {
-                    play_queue(config.clone(), target.queue, target.start_idx);
+                    let settings = AppSettings::load();
+                    let mut launch_cfg = config.clone();
+                    if !launch_cfg.no_hwaccel && launch_cfg.hwdec == config::HwdecMode::Auto {
+                        launch_cfg.hwdec = settings.hwdec;
+                    }
+                    play_queue(launch_cfg, target.queue, target.start_idx);
                 }
                 Ok(None) => {
                     // 用户选择退出

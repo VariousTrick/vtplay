@@ -18,6 +18,10 @@
   - 恢复 `Tab` 底部状态栏中的 `FPS` 实时显示，`o` 诊断面板明确显示 Kitty 当前传输模式（`Kitty (SHM t=s)` / `Kitty (Base64)`）；
   - 新增可自定义键位的时间输入精确跳转（`goto-time`，默认 `g` 键，支持 `MM:SS` / `HH:MM:SS` / 秒数）；
   - 基于 `ratatui` 与 `unicode-width` 重构启动器为“纯状态逻辑 + 纯 UI 视图”分离结构（`launcher.rs` + `launcher_ui.rs`），解决中英文混排表格与双栏边框对齐问题，并在文件浏览器右栏新增直观的待播队列增删操作。
+- **通用硬件解码与运行时热切换**：
+  - 新增 `--hwdec <auto|vaapi|cuda|vulkan|no>`（兼容 `--no-hwaccel`）与 `config.toml` `[general].hwdec` 配置，运行时自动探测本机硬件解码能力，不可用或编码不支持时自动无感回退 CPU 软解；
+  - 新增可自定义快捷键 `toggle-hwdec`（默认 `h` 键），支持播放过程中实时切换硬解/软解并在 `o` 诊断面板实时显示 `H/W (...)` / `S/W`。
+- **完整文档补充**：新增命令行参数手册 [CLI.md](CLI.md)，同步补齐 [KEYBINDINGS.md](KEYBINDINGS.md) 全量可配置项说明。
 
 ---
 

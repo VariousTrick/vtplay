@@ -90,6 +90,7 @@ pub struct OsdState {
     pub media_name: String,
     pub source_width: u32,
     pub source_height: u32,
+    pub decode_label: String,
     pub sample_rate: u32,
     pub channels: u16,
 
@@ -161,6 +162,7 @@ impl Default for OsdState {
             media_name: String::new(),
             source_width: 0,
             source_height: 0,
+            decode_label: "S/W".to_string(),
             sample_rate: 48000,
             channels: 2,
             show_bottom_bar: false,
@@ -604,9 +606,10 @@ impl OsdState {
                 self.fps, self.dropped_frames
             ),
             format!(
-                "Video: {}x{}   Decode: S/W   Filter: {}",
+                "Video: {}x{}   Decode: {}   Filter: {}",
                 self.source_width,
                 self.source_height,
+                self.decode_label,
                 self.filter_label.unwrap_or("原画")
             ),
             format!(

@@ -117,6 +117,8 @@ vtplay/
 - [ ] **多语言本地化（i18n）**：类 Factorio 语言包机制（`include_str!` 内置 `TOML` + `~/.config/vtplay/locales/` 外部扩展）
 
 #### 第三梯队（底层硬核加固）
-- [ ] **VA-API 硬件解码可选项（`--hwdec auto/vaapi/no`）**：接入 `AVHWDeviceContext` 与 `av_hwframe_transfer_data` 加速 4K / 10-bit HEVC 解码，失败时无缝回退软解
+- [x] **VA-API 等通用硬件解码可选项（`--hwdec auto/vaapi/cuda/vulkan/no`）**：接入 `av_hwdevice_ctx_create` 与 `av_hwframe_transfer_data`，失败时无缝回退软解，并支持 `h` 键播放中热切换
 - [x] **`o` 诊断面板显示当前 Kitty 传输模式**：在 `o` 键详细诊断浮层中明确标出当前是 `SHM (t=s)` 共享内存还是 `Base64 (t=d)` 回退模式
-- [ ] **Kitty 传输模式调试开关与启动参数文档**：增加 `--no-shm` 等启动参数用于强制回退测试，并编写专门的命令行/启动参数说明文档（类似 `KEYBINDINGS.md`）
+- [ ] **Kitty `t=s` 直写 `/dev/shm` 优化**：无 3D LUT 滤镜时跳过中间 `Vec<u8>` 拷贝，直接将缩放后的帧写入共享内存（主要降低 4K 60fps 下的内存带宽占用）
+- [x] **启动参数文档**：编写专门的命令行参数与配置优先级手册（[CLI.md](CLI.md)）
+- [ ] **Kitty 传输模式调试开关**：增加 `--no-shm` 等启动参数用于强制回退 Base64 测试

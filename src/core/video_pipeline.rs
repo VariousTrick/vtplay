@@ -1,7 +1,9 @@
 // 独立视频解码与关键帧内存缓存跳转管线（150MB 后向包缓存 + hr-seek=no 关键帧瞬跳）
+use crate::config::HwdecMode;
 use crate::core::audio_pipeline::AudioCmd;
 use crate::core::decoder::VideoDecoder;
 use crate::render::buffer::RgbFrame;
+use ffmpeg_next::codec::Parameters;
 use ffmpeg_next::Packet;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -10,11 +12,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+/// 跨线程传递的编码参数封装（初始化时从 Stream 克隆，仅由视频解码线程读取）
+pub(crate) struct SendVideoParams(pub Parameters);
+unsafe impl Send for SendVideoParams {}
+
 /// 视频工作线程控制指令
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum VideoCmd {
     Seek(f64, u64),
     FastForward(f64, u64, f64),
+    SwitchHwdec(HwdecMode, f64, u64),
     SetResolution(u32, u32),
     Stop,
 }
@@ -23,6 +30,8 @@ pub(crate) enum VideoCmd {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_video_worker(
     mut decoder: VideoDecoder,
+    video_params: SendVideoParams,
+    decode_label: Arc<Mutex<String>>,
     packet_rx: Receiver<(u64, Option<Packet>)>,
     cmd_rx: Receiver<VideoCmd>,
     audio_cmd_tx: Sender<AudioCmd>,
@@ -208,6 +217,24 @@ pub(crate) fn run_video_worker(
                         fast_forward_target = None;
                         need_audio_snap = false;
                     }
+                }
+                VideoCmd::SwitchHwdec(new_mode, current_pts, generation) => {
+                    if let Ok(new_dec) = VideoDecoder::from_parameters(&video_params.0, time_base, new_mode) {
+                        if let Ok(mut lbl) = decode_label.lock() {
+                            *lbl = new_dec.decode_label();
+                        }
+                        decoder = new_dec;
+                    }
+                    // 重建解码器后从当前位置附近关键帧重启解码，确保参考帧链完整且音画平滑衔接
+                    current_render_gen = generation;
+                    {
+                        let (lock, cvar) = &*frame_queue;
+                        let mut q = lock.lock().unwrap();
+                        q.clear();
+                        cvar.notify_all();
+                    }
+                    fast_forward_target = Some(current_pts);
+                    need_audio_snap = true;
                 }
                 VideoCmd::SetResolution(w, h) => {
                     let (lock, cvar) = &*frame_queue;

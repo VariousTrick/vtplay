@@ -11,6 +11,7 @@
 | `-` / `_` / `9` | 音量 -5% | `volume -0.05` |
 | `x` | 静音 / 取消静音 | `mute` |
 | `m` | 切换渲染模式（`Kitty` → `HalfBlock` → `Braille 2×4` → `ASCII`） | `cycle-mode` |
+| `h` | **切换解码方式**（运行时热重建：`H/W` 硬件加速 ⇄ `S/W` CPU 软解） | `toggle-hwdec` |
 | `c` | 切换 3D LUT 色彩风格（`原画` / `暗调留肤` / `罪恶之城红` / `赛博蓝` / `黑白电影` / `青橙` / `自定义色相`） | `cycle-filter` |
 | `{` / `}` | 实时旋转自定义留色色相中心（`-10°` / `+10°`） | `hue -10` / `hue +10` |
 | `R` | **一键重置默认状态**（1.0x 原速 / 原画滤镜 / 清除 A-B 循环） | `reset` |
@@ -50,6 +51,7 @@ loop_mode = "sequential"       # stop / sequential / playlist / single
 auto_next = true
 auto_scan_dir = true
 default_render_mode = "auto"   # auto / kitty / sixel(当前回退半块) / half-block / braille / ascii
+hwdec = "auto"                 # auto / vaapi / cuda / vulkan / no
 default_volume = 1.00
 speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
 
@@ -57,7 +59,7 @@ speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
 font = ""                      # 自定义字体路径或字体名（留空走系统默认，例: "/path/to/font.ttf"）
 font_size = 28.0               # Kitty 模式下气泡像素字号 (14.0 ~ 64.0)
 position = "top-left"          # 气泡位置: "top-left" / "top-right"
-bar = true                     # 快进时是否同步显示底部进度条 (false 对齐 mpv osd-bar=no)
+bar = true                     # 快进时是否同步显示底部进度条 (false 时快进不弹底栏)
 seek_percent = true            # 跳转气泡是否同时显示百分比 (如 ▶▶ +5s  00:12 (24%))
 
 [colors]
@@ -95,8 +97,8 @@ text = "#e6ebf5"               # 主文本色
 | `volume <+增量/-减量>` | 调节音量（小数或百分比） | `"+" = "volume +0.05"` / `"+" = "volume +5%"` |
 | `hue <+度/-度>` | 旋转自定义留色色相中心 | `"{" = "hue -10"` / `"}" = "hue +10"` |
 | `pause` / `mute` / `quit` | 暂停、静音、退出 | `"space" = "pause"` |
-| `ab-loop` / `reset` / `help` / `osd` / `close` | A-B 循环、一键重置、帮助浮层、状态栏、分层关闭 | `"l" = "ab-loop"` / `"R" = "reset"` |
-| `cycle-mode` / `cycle-filter` | 切换渲染后端 / 切换 3D LUT 色彩滤镜 | `"m" = "cycle-mode"` / `"c" = "cycle-filter"` |
+| `ab-loop` / `goto-time` / `reset` / `help` / `osd` / `bottom-bar` / `close` | A-B 循环、时间输入跳转、重置、帮助、诊断面板、底栏、分层关闭 | `"l" = "ab-loop"` / `"g" = "goto-time"` |
+| `cycle-mode` / `toggle-hwdec` / `cycle-filter` | 切换渲染后端 / 运行时切换硬软解 / 切换色彩滤镜 | `"m" = "cycle-mode"` / `"h" = "toggle-hwdec"` |
 | `playlist` / `playlist-up` / `playlist-down` | 播放列表开关与光标移动 | `"p" = "playlist"` |
 | `playlist-tab-prev` / `playlist-tab-next` / `playlist-tab <1-3>` | 播放列表 Tab 切换 | `"shift+right" = "playlist-tab-next"` |
 | `playlist-play` / `playlist-remove` / `favorite` / `auto-next` | 播放选中、移除、收藏、切四态连播 | `"enter" = "playlist-play"` |
@@ -119,9 +121,10 @@ text = "#e6ebf5"               # 主文本色
 | 按键 | 功能 |
 | :--- | :--- |
 | `↑` / `↓`（或 `k` / `j`） | 上下移动文件光标 |
-| `Space` | 多选 / 取消勾选视频，并按勾选先后顺序标记序号 `[✓ 1]`、`[✓ 2]`... |
+| `Space` / `+` | 将选中文件加入（或取消）右侧「待播队列」 |
+| `-` / `d` / `Delete` | 将选中文件移出待播队列（若光标不在队列项上则移除队尾） |
 | `a` | 一键将当前目录下的所有视频按顺序加入待播队列 |
-| `c` | 清空已选多选队列 |
+| `c` | 清空待播队列 |
 | `Enter` / `p` | 若有已选队列则按勾选顺序开播；否则进入目录或播放当前文件 |
 | `Backspace` / `←` | 返回上级目录 |
 | `Esc` | 返回主菜单 |

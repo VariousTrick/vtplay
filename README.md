@@ -23,13 +23,14 @@
   - 缓存机制：视频侧在内存保留近期已读数据包（网络流总缓冲上限 500MB，视频后向缓存 150MB，音频压缩包回看缓存 30MB），在已缓存区间内跳转可直接定位关键帧。
 - **音频与变速**：
   - 基于 `cpal`（PulseAudio）输出，结合回调时间戳补偿硬件/蓝牙输出延迟；支持 WSOLA 变速不变调（`0.20x` ~ `4.00x`）。
+- **硬件与软件解码切换**：
+  - 支持 `--hwdec <auto|vaapi|cuda|vulkan|no>`（默认 `auto` 自动探测本机硬件驱动，不支持或失败时自动回退 CPU 软解，也可按 `h` 键在播放中实时切换，并在 `o` 诊断面板显示当前 `H/W` / `S/W` 状态）。
 - **TUI 交互与辅助功能**：
-  - 无参数启动进入交互式 TUI 启动器（支持目录浏览、URL 输入、播放历史与断点续播、常用设置）。
-  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、7 种 3D LUT 色彩风格滤镜（`c` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位（`~/.config/vtplay/config.toml`）。
+  - 无参数启动进入基于 `ratatui` 的交互式 TUI 启动器（支持目录浏览与右栏待播队列增删、URL 输入、播放历史与断点续播、图形化设置）。
+  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、时间输入精确跳转（`g` 键）、7 种 3D LUT 色彩风格滤镜（`c` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位与外观（`~/.config/vtplay/config.toml`）。
   - RAII 终端守卫：正常退出、`Ctrl+C` 或 Panic 时自动恢复备用屏与光标状态。
 
 ### 当前限制与占位项（未实现）
-- **暂不支持硬件解码**：目前所有视频均走 FFmpeg CPU 软解；CLI 中的 `--no-hwaccel` 目前仅作参数占位，尚未接入 VA-API / NVDEC。
 - **Sixel 渲染未实现**：`RenderMode::Sixel` 目前为占位枚举，选择 `sixel` 时会回退到 `HalfBlock` 半块渲染。
 - **暂不支持字幕与多音轨切换**：尚未接入 SRT/ASS 字幕渲染与音轨选择。
 - **错误诊断与序列化**：历史记录/收藏夹仍使用轻量手写解析，部分 I/O 失败会静默回退为空状态。
@@ -71,7 +72,8 @@ vtplay [OPTIONS] [FILE]
 | `--mute` | 静音启动 |
 | `-l, --loop` | 循环播放 |
 | `--no-audio` | 禁用音频输出 |
-| `--no-hwaccel` | 占位参数（当前默认即为软解） |
+| `--hwdec <MODE>` | 硬件解码：`auto` / `vaapi` / `cuda` / `vulkan` / `no`（默认 `auto`） |
+| `--no-hwaccel` | 强制禁用硬件加速（等价于 `--hwdec no`） |
 | `-d, --debug` | 启用调试日志（默认写入 `vtplay.log`） |
 | `--log <LOG_FILE>` | 自定义调试日志输出路径 |
 
@@ -102,6 +104,7 @@ play = [
 
 ## 相关文档
 
+- 命令行参数与优先级完整手册：[CLI.md](CLI.md)
 - 快捷键与 `config.toml` 配置：[KEYBINDINGS.md](KEYBINDINGS.md)
 - 架构设计与本地构建说明：[DEVELOPMENT.md](DEVELOPMENT.md)
 - 开发中遇到的实际问题与排障记录：[ENGINEERING_NOTES.md](ENGINEERING_NOTES.md)
