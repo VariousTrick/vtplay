@@ -1,6 +1,6 @@
 // 基于 cpal 的音频设备输出与播放模块（自动绑定系统默认输出设备，支持绝对音频主时钟与 WSOLA 变速不变调）
 use crate::audio::wsola::WsolaProcessor;
-use crate::error::{Result, TermpvError};
+use crate::error::{Result, VtplayError};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Stream, StreamConfig};
 use std::collections::VecDeque;
@@ -42,14 +42,14 @@ impl AudioPlayer {
 
         let device = host
             .default_output_device()
-            .ok_or_else(|| TermpvError::AudioError("未检测到可用的系统默认音频输出设备".into()))?;
+            .ok_or_else(|| VtplayError::AudioError("未检测到可用的系统默认音频输出设备".into()))?;
 
         let device_name = device.to_string();
         log::info!("成功绑定音频输出设备: [{}]", device_name);
 
         let supported_config = device
             .default_output_config()
-            .map_err(|e| TermpvError::AudioError(format!("获取音频配置失败: {e}")))?;
+            .map_err(|e| VtplayError::AudioError(format!("获取音频配置失败: {e}")))?;
 
         let sample_rate = supported_config.sample_rate();
         let channels = supported_config.channels();
@@ -270,7 +270,7 @@ impl AudioPlayer {
                 },
                 None,
             )
-            .map_err(|e| TermpvError::AudioError(format!("构建音频输出流失败: {e}")))
+            .map_err(|e| VtplayError::AudioError(format!("构建音频输出流失败: {e}")))
     }
 
     /// 启动声卡底层拉流播放（对齐 MPV 的 Uncork）
@@ -279,7 +279,7 @@ impl AudioPlayer {
             if let Ok(guard) = self.stream.lock() {
                 if let Some(s) = guard.as_ref() {
                     s.play()
-                        .map_err(|e| TermpvError::AudioError(format!("启动音频播放失败: {e}")))?;
+                        .map_err(|e| VtplayError::AudioError(format!("启动音频播放失败: {e}")))?;
                     log::info!("音频硬件流已正式触发播放 (Uncork)");
                 }
             }

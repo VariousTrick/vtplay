@@ -1,6 +1,6 @@
 # 贡献指南 (Contributing Guide)
 
-感谢关注 `termpv`！本项目为个人与 AI 协作维护的终端视频播放器，欢迎提 Issue、反馈实测问题或提交 PR。
+感谢关注 `vtplay`！本项目为个人与 AI 协作维护的终端视频播放器，欢迎提 Issue、反馈实测问题或提交 PR。
 
 ---
 

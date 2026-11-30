@@ -1,5 +1,5 @@
 // 媒体解封装与流分离模块
-use crate::error::{Result, TermpvError};
+use crate::error::{Result, VtplayError};
 use ffmpeg_next::format::context::Input;
 use ffmpeg_next::media::Type;
 use ffmpeg_next::Packet;
@@ -47,13 +47,13 @@ impl Demuxer {
         } else {
             ffmpeg_next::format::input(&path_ref)
         }
-        .map_err(|e| TermpvError::DemuxFailed(format!("无法打开媒体文件/网络流: {e}")))?;
+        .map_err(|e| VtplayError::DemuxFailed(format!("无法打开媒体文件/网络流: {e}")))?;
 
         let video_stream_index = input_ctx.streams().best(Type::Video).map(|s| s.index());
         let audio_stream_index = input_ctx.streams().best(Type::Audio).map(|s| s.index());
 
         if video_stream_index.is_none() {
-            return Err(TermpvError::NoStreamFound("未检测到有效视频流".into()));
+            return Err(VtplayError::NoStreamFound("未检测到有效视频流".into()));
         }
 
         // 获取视频时长（优先使用全局时长，单位微秒）
@@ -80,10 +80,10 @@ impl Demuxer {
     pub fn video_stream(&self) -> Result<ffmpeg_next::Stream<'_>> {
         let idx = self
             .video_stream_index
-            .ok_or_else(|| TermpvError::NoStreamFound("无视频流".into()))?;
+            .ok_or_else(|| VtplayError::NoStreamFound("无视频流".into()))?;
         self.input_ctx
             .stream(idx)
-            .ok_or_else(|| TermpvError::NoStreamFound("无法获取视频流引用".into()))
+            .ok_or_else(|| VtplayError::NoStreamFound("无法获取视频流引用".into()))
     }
 
     /// 获取最佳音频流引用（若存在）
@@ -146,7 +146,7 @@ impl Demuxer {
         let target_ts = (target_secs.max(0.0) * (ffmpeg_next::ffi::AV_TIME_BASE as f64)) as i64;
         self.input_ctx
             .seek(target_ts, ..target_ts)
-            .map_err(|e| TermpvError::DemuxFailed(format!("跳转进度失败: {e}")))?;
+            .map_err(|e| VtplayError::DemuxFailed(format!("跳转进度失败: {e}")))?;
         Ok(())
     }
 }

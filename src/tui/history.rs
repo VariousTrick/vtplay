@@ -67,13 +67,13 @@ impl HistoryItem {
 pub struct HistoryManager;
 
 impl HistoryManager {
-    /// 获取历史记录保存路径 (~/.config/termpv/history.json)
+    /// 获取历史记录保存路径 (~/.config/vtplay/history.json)
     pub fn history_path() -> Option<PathBuf> {
         let home = std::env::var_os("HOME")?;
         Some(
             PathBuf::from(home)
                 .join(".config")
-                .join("termpv")
+                .join("vtplay")
                 .join("history.json"),
         )
     }

@@ -1,5 +1,5 @@
 // FFmpeg 视频流解码与 libswscale 色彩空间缩放模块
-use crate::error::{Result, TermpvError};
+use crate::error::{Result, VtplayError};
 use crate::render::buffer::RgbFrame;
 use ffmpeg_next::codec::context::Context;
 use ffmpeg_next::format::Pixel;
@@ -25,12 +25,12 @@ impl VideoDecoder {
     /// 根据视频流参数初始化解码器
     pub fn new(stream: &ffmpeg_next::Stream) -> Result<Self> {
         let codec_ctx = Context::from_parameters(stream.parameters())
-            .map_err(|e| TermpvError::VideoDecodeError(format!("创建解码上下文失败: {e}")))?;
+            .map_err(|e| VtplayError::VideoDecodeError(format!("创建解码上下文失败: {e}")))?;
 
         let decoder = codec_ctx
             .decoder()
             .video()
-            .map_err(|e| TermpvError::VideoDecodeError(format!("打开视频解码器失败: {e}")))?;
+            .map_err(|e| VtplayError::VideoDecodeError(format!("打开视频解码器失败: {e}")))?;
 
         let time_base = f64::from(stream.time_base());
         let source_w = decoder.width();
@@ -69,7 +69,7 @@ impl VideoDecoder {
     ) -> Result<Vec<RgbFrame>> {
         self.decoder
             .send_packet(packet)
-            .map_err(|e| TermpvError::VideoDecodeError(format!("发送数据包失败: {e}")))?;
+            .map_err(|e| VtplayError::VideoDecodeError(format!("发送数据包失败: {e}")))?;
 
         let mut frames = Vec::new();
         let mut decoded = VideoFrame::empty();
@@ -88,7 +88,7 @@ impl VideoDecoder {
     pub fn decode_packet_discard(&mut self, packet: &Packet) -> Result<()> {
         self.decoder
             .send_packet(packet)
-            .map_err(|e| TermpvError::VideoDecodeError(format!("发送数据包失败: {e}")))?;
+            .map_err(|e| VtplayError::VideoDecodeError(format!("发送数据包失败: {e}")))?;
 
         let mut decoded = VideoFrame::empty();
         while self.decoder.receive_frame(&mut decoded).is_ok() {
@@ -108,7 +108,7 @@ impl VideoDecoder {
     ) -> Result<Vec<RgbFrame>> {
         self.decoder
             .send_packet(packet)
-            .map_err(|e| TermpvError::VideoDecodeError(format!("发送数据包失败: {e}")))?;
+            .map_err(|e| VtplayError::VideoDecodeError(format!("发送数据包失败: {e}")))?;
 
         let mut frames = Vec::new();
         let mut decoded = VideoFrame::empty();
@@ -165,7 +165,7 @@ impl VideoDecoder {
                 target_h,
                 flags,
             )
-            .map_err(|e| TermpvError::VideoDecodeError(format!("初始化色彩转换器失败: {e}")))?;
+            .map_err(|e| VtplayError::VideoDecodeError(format!("初始化色彩转换器失败: {e}")))?;
 
             self.scaler = Some(scaler);
             self.scaler_target_w = target_w;
@@ -177,7 +177,7 @@ impl VideoDecoder {
 
         scaler
             .run(frame, &mut rgb_video_frame)
-            .map_err(|e| TermpvError::VideoDecodeError(format!("色彩空间转换失败: {e}")))?;
+            .map_err(|e| VtplayError::VideoDecodeError(format!("色彩空间转换失败: {e}")))?;
 
         let pts_secs = frame
             .pts()

@@ -138,12 +138,12 @@ pub fn scan_dir_videos(dir: &Path) -> Vec<PathBuf> {
     videos
 }
 
-/// 获取配置根目录 (~/.config/termpv)
+/// 获取配置根目录 (~/.config/vtplay)
 pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map(|base| base.join("termpv"))
+        .map(|base| base.join("vtplay"))
 }
 
 /// 播放列表四态循环模式（独立于 A-B 片段循环）
@@ -247,7 +247,7 @@ impl ColorTheme {
     }
 }
 
-/// 用户持久化偏好设置（存储于 ~/.config/termpv/config.toml）
+/// 用户持久化偏好设置（存储于 ~/.config/vtplay/config.toml）
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppSettings {
     /// 播放结束时是否自动连播列表下一集（兼容旧字段，与 loop_mode 联动）
@@ -349,7 +349,7 @@ impl AppSettings {
             RenderMode::Ascii => "ascii",
         };
         let mut out = String::new();
-        out.push_str("# termpv 配置文件 (~/.config/termpv/config.toml)\n");
+        out.push_str("# vtplay 配置文件 (~/.config/vtplay/config.toml)\n");
         out.push_str("# 修改后重启播放器即可生效；未列出的快捷键均保留内置默认值。\n\n");
         out.push_str("[general]\n");
         out.push_str(&format!("loop_mode = \"{}\"\n", self.loop_mode.as_str()));
@@ -577,7 +577,7 @@ pub struct FavoriteItem {
     pub title: String,
 }
 
-/// 收藏夹持久化管理器 (~/.config/termpv/favorites.json)
+/// 收藏夹持久化管理器 (~/.config/vtplay/favorites.json)
 pub struct FavoritesManager;
 
 impl FavoritesManager {
@@ -855,7 +855,7 @@ speed_step = 0.25
 
     #[test]
     fn test_parse_dropped_media_paths_handles_temp_files_and_uris() {
-        let dir = std::env::temp_dir().join("termpv_drop_test");
+        let dir = std::env::temp_dir().join("vtplay_drop_test");
         let _ = fs::create_dir_all(&dir);
         let f1 = dir.join("clip one.mp4");
         let f2 = dir.join("clip2.mkv");

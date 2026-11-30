@@ -32,7 +32,7 @@ impl KittyRenderer {
     /// 在终端 Raw Mode 下探测是否支持 Kitty POSIX 共享内存传输 (t=s)
     /// 仅当终端明确回复 `OK` 时启用，SSH/容器或不支持的终端自动保持 Base64 回退
     pub fn probe_shm_support<W: Write>(&mut self, writer: &mut W) -> bool {
-        let probe_name = format!("/termpv_probe_{}", self.pid);
+        let probe_name = format!("/vtplay_probe_{}", self.pid);
         let Some(c_name) = CString::new(probe_name.as_str()).ok() else {
             return false;
         };
@@ -111,7 +111,7 @@ impl KittyRenderer {
         writer: &mut W,
     ) -> Result<bool> {
         self.frame_seq += 1;
-        let shm_name = format!("/termpv_{}_{}", self.pid, self.frame_seq);
+        let shm_name = format!("/vtplay_{}_{}", self.pid, self.frame_seq);
         let Ok(c_name) = CString::new(shm_name.as_str()) else {
             return Ok(false);
         };
@@ -132,7 +132,7 @@ impl KittyRenderer {
 
         // 兜底清理：若 8 帧前的临时快递盒仍未被终端 unlink（如跳帧），顺手回收防止 /dev/shm 堆积
         if self.frame_seq > 8 {
-            let stale_name = format!("/termpv_{}_{}", self.pid, self.frame_seq - 8);
+            let stale_name = format!("/vtplay_{}_{}", self.pid, self.frame_seq - 8);
             if let Ok(c_stale) = CString::new(stale_name) {
                 unsafe {
                     libc::shm_unlink(c_stale.as_ptr());
@@ -183,7 +183,7 @@ impl KittyRenderer {
 
 impl Drop for KittyRenderer {
     fn drop(&mut self) {
-        let prefix = format!("termpv_{}_", self.pid);
+        let prefix = format!("vtplay_{}_", self.pid);
         if let Ok(entries) = std::fs::read_dir("/dev/shm") {
             for entry in entries.flatten() {
                 let name = entry.file_name();
@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn test_shm_segment_write_and_unlink() {
-        let name = format!("/termpv_unit_test_{}", std::process::id());
+        let name = format!("/vtplay_unit_test_{}", std::process::id());
         let c_name = CString::new(name.as_str()).unwrap();
         let data = vec![42u8; 1024];
         assert!(write_shm_segment(&c_name, &data));

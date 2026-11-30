@@ -2,7 +2,7 @@
 use crate::config::{Config, RenderMode};
 use crate::core::clock::{MasterClock, SyncDecision};
 use crate::core::pipeline::PlaybackPipeline;
-use crate::error::{Result, TermpvError};
+use crate::error::{Result, VtplayError};
 use crate::render::{buffer::RgbFrame, Layout, RenderEngine};
 use crate::tui::{
     drain_actions, pixel_osd::PixelFontRenderer, AppSettings, FavoritesManager, HistoryManager,
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// termpv 应用主控制器
+/// vtplay 应用主控制器
 pub struct App {
     config: Config,
     clock: MasterClock,
@@ -105,7 +105,7 @@ impl App {
     pub fn run(&mut self) -> Result<(f64, f64)> {
         // 初始化 FFmpeg 并彻底静音底层 stderr 日志（杜绝在 TUI 备用屏幕下输出换行导致终端画面顶滚错位）
         ffmpeg_next::init()
-            .map_err(|e| TermpvError::FfmpegError(format!("FFmpeg 初始化失败: {e}")))?;
+            .map_err(|e| VtplayError::FfmpegError(format!("FFmpeg 初始化失败: {e}")))?;
         unsafe {
             ffmpeg_next::ffi::av_log_set_level(ffmpeg_next::ffi::AV_LOG_QUIET);
         }
@@ -120,7 +120,7 @@ impl App {
                 )
             })
         }
-        .ok_or_else(|| TermpvError::FileNotFound(PathBuf::from("<未指定媒体目标>")))?;
+        .ok_or_else(|| VtplayError::FileNotFound(PathBuf::from("<未指定媒体目标>")))?;
 
         // 激活终端接管保护（整个多集播放会话期间仅接管一次，切换视频不闪屏）
         let _guard = TerminalGuard::new()?;
@@ -205,7 +205,7 @@ impl App {
             || path_str.starts_with("rtsp://")
             || path_str.starts_with("rtmp://");
         if !is_network_url && !file_path.exists() {
-            return Err(TermpvError::FileNotFound(file_path));
+            return Err(VtplayError::FileNotFound(file_path));
         }
 
         // 启动工业级多线程解耦管线（后台启动 Demuxer + AudioWorker + VideoWorker）

@@ -2,10 +2,10 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
-/// termpv 统一错误枚举
+/// vtplay 统一错误枚举
 #[derive(Debug, Error)]
 #[allow(dead_code)]
-pub enum TermpvError {
+pub enum VtplayError {
     #[error("文件未找到或无法打开: {0}")]
     FileNotFound(PathBuf),
 
@@ -32,4 +32,4 @@ pub enum TermpvError {
 }
 
 /// 全局便利别名
-pub type Result<T> = std::result::Result<T, TermpvError>;
+pub type Result<T> = std::result::Result<T, VtplayError>;

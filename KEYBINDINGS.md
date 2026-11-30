@@ -1,4 +1,4 @@
-# termpv 快捷键与配置文件说明 (KEYBINDINGS & CONFIG)
+# vtplay 快捷键与配置文件说明 (KEYBINDINGS & CONFIG)
 
 ## 一、 播放界面默认快捷键（全部支持在 `config.toml` 中自定义）
 
@@ -39,9 +39,9 @@
 
 ---
 
-## 三、 配置文件说明 (`~/.config/termpv/config.toml`)
+## 三、 配置文件说明 (`~/.config/vtplay/config.toml`)
 
-可在启动器主菜单进入 **「⚙ 播放器设置与配置」** 直接图形化切换常用项并自动生成配置文件，也可手动编辑 `~/.config/termpv/config.toml`：
+可在启动器主菜单进入 **「⚙ 播放器设置与配置」** 直接图形化切换常用项并自动生成配置文件，也可手动编辑 `~/.config/vtplay/config.toml`：
 
 ```toml
 [general]

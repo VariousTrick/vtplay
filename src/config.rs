@@ -21,9 +21,9 @@ pub enum RenderMode {
     Ascii,
 }
 
-/// termpv 命令行参数定义
+/// vtplay 命令行参数定义
 #[derive(Debug, Parser, Clone)]
-#[command(name = "termpv", version, about = "高性能多模式终端视频播放器", long_about = None)]
+#[command(name = "vtplay", version, about = "高性能多模式终端视频播放器", long_about = None)]
 pub struct Config {
     /// 视频/音频媒体文件路径（留空则进入交互式 TUI 启动器菜单）
     #[arg(value_name = "FILE")]
@@ -61,7 +61,7 @@ pub struct Config {
     #[arg(long = "no-hwaccel", default_value_t = false)]
     pub no_hwaccel: bool,
 
-    /// 启用调试日志（默认输出到 termpv.log）
+    /// 启用调试日志（默认输出到 vtplay.log）
     #[arg(short = 'd', long = "debug", default_value_t = false)]
     pub debug: bool,
 

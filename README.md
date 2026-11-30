@@ -1,4 +1,4 @@
-# termpv
+# vtplay
 
 基于 Rust 与 FFmpeg 的终端视频播放器，支持 Kitty 图形协议及多种终端字符渲染模式，适合在本地终端、SSH 远程会话或搭配 `yazi` 等终端文件管理器原位播放视频。
 
@@ -21,7 +21,7 @@
   - 基于 `cpal`（PulseAudio）输出，结合回调时间戳补偿硬件/蓝牙输出延迟；支持 WSOLA 变速不变调（`0.20x` ~ `4.00x`）。
 - **TUI 交互与辅助功能**：
   - 无参数启动进入交互式 TUI 启动器（支持目录浏览、URL 输入、播放历史与断点续播、常用设置）。
-  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、7 种 3D LUT 色彩风格滤镜（`c` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位（`~/.config/termpv/config.toml`）。
+  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、7 种 3D LUT 色彩风格滤镜（`c` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位（`~/.config/vtplay/config.toml`）。
   - RAII 终端守卫：正常退出、`Ctrl+C` 或 Panic 时自动恢复备用屏与光标状态。
 
 ### 当前限制与占位项（未实现）
@@ -43,10 +43,10 @@ sudo pacman -S ffmpeg clang alsa-lib libpulse
 ### 编译与测试
 
 ```bash
-cd /home/arch/Downloads/vscode/termpv
+cd /home/arch/Downloads/vscode/vtplay
 cargo test
 cargo build --release
-# 编译产物位于 target/release/termpv
+# 编译产物位于 target/release/vtplay
 ```
 
 ---
@@ -54,7 +54,7 @@ cargo build --release
 ## 命令行参数（对应 `src/config.rs`）
 
 ```text
-termpv [OPTIONS] [FILE]
+vtplay [OPTIONS] [FILE]
 ```
 
 | 参数 | 说明 |
@@ -68,21 +68,21 @@ termpv [OPTIONS] [FILE]
 | `-l, --loop` | 循环播放 |
 | `--no-audio` | 禁用音频输出 |
 | `--no-hwaccel` | 占位参数（当前默认即为软解） |
-| `-d, --debug` | 启用调试日志（默认写入 `termpv.log`） |
+| `-d, --debug` | 启用调试日志（默认写入 `vtplay.log`） |
 | `--log <LOG_FILE>` | 自定义调试日志输出路径 |
 
 常见示例：
 
 ```bash
 # 无参数启动 TUI 启动器
-./target/release/termpv
+./target/release/vtplay
 
 # 播放本地文件或网络直链
-./target/release/termpv /path/to/video.mp4
-./target/release/termpv "https://example.com/video.mp4"
+./target/release/vtplay /path/to/video.mp4
+./target/release/vtplay "https://example.com/video.mp4"
 
 # 指定半块模式并从 120 秒开始播放
-./target/release/termpv /path/to/video.mp4 -m half-block --start 120
+./target/release/vtplay /path/to/video.mp4 -m half-block --start 120
 ```
 
 配合 `yazi` 原位播放（`~/.config/yazi/yazi.toml`）：
@@ -90,7 +90,7 @@ termpv [OPTIONS] [FILE]
 ```toml
 [opener]
 play = [
-  { run = 'termpv "$@"', block = true, desc = "Play in terminal (termpv)" },
+  { run = 'vtplay "$@"', block = true, desc = "Play in terminal (vtplay)" },
 ]
 ```
 
@@ -114,7 +114,7 @@ src/
 ├── main.rs                  # CLI 解析、日志初始化与异常恢复入口
 ├── app.rs                   # 主播放循环、帧调度、输入处理与模式切换
 ├── config.rs                # CLI 参数与 RenderMode 定义
-├── error.rs                 # TermpvError 错误类型
+├── error.rs                 # VtplayError 错误类型
 ├── audio/
 │   ├── decoder.rs           # FFmpeg 音频解码与 SwrContext 重采样
 │   ├── player.rs            # cpal/PulseAudio 输出、延迟统计与 Seek 重置

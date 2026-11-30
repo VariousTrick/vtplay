@@ -1,4 +1,4 @@
-// termpv 应用程序主入口
+// vtplay 应用程序主入口
 mod app;
 mod audio;
 mod config;
@@ -23,9 +23,9 @@ fn main() {
         let log_path = config
             .log_file
             .clone()
-            .unwrap_or_else(|| PathBuf::from("termpv.log"));
+            .unwrap_or_else(|| PathBuf::from("vtplay.log"));
         let _ = logger::init_logger(log_path);
-        log::info!("termpv 启动，文件: {:?}", config.file);
+        log::info!("vtplay 启动，文件: {:?}", config.file);
     }
 
     if let Some(file) = &config.file {
@@ -46,7 +46,7 @@ fn main() {
                     break;
                 }
                 Err(err) => {
-                    eprintln!("\x1b[31;1m[termpv 启动器错误]\x1b[0m {err}");
+                    eprintln!("\x1b[31;1m[vtplay 启动器错误]\x1b[0m {err}");
                     process::exit(1);
                 }
             }
@@ -110,6 +110,6 @@ fn play_queue(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) {
     let mut app = App::with_playlist(config, queue, start_idx);
     if let Err(err) = app.run() {
         log::error!("播放器运行致命错误: {err}");
-        eprintln!("\x1b[31;1m[termpv 运行错误]\x1b[0m {err}");
+        eprintln!("\x1b[31;1m[vtplay 运行错误]\x1b[0m {err}");
     }
 }

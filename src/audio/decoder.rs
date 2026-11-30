@@ -1,5 +1,5 @@
 // FFmpeg 音频流解码与重采样模块
-use crate::error::{Result, TermpvError};
+use crate::error::{Result, VtplayError};
 use ffmpeg_next::channel_layout::ChannelLayout;
 use ffmpeg_next::codec::context::Context;
 use ffmpeg_next::format::Sample;
@@ -23,12 +23,12 @@ impl AudioDecoder {
     /// 初始化音频解码器并设定目标播放采样率（如 48000Hz 立体声）
     pub fn new(stream: &ffmpeg_next::Stream, target_sample_rate: u32, target_channels: u16) -> Result<Self> {
         let codec_ctx = Context::from_parameters(stream.parameters())
-            .map_err(|e| TermpvError::AudioError(format!("创建音频解码上下文失败: {e}")))?;
+            .map_err(|e| VtplayError::AudioError(format!("创建音频解码上下文失败: {e}")))?;
 
         let decoder = codec_ctx
             .decoder()
             .audio()
-            .map_err(|e| TermpvError::AudioError(format!("打开音频解码器失败: {e}")))?;
+            .map_err(|e| VtplayError::AudioError(format!("打开音频解码器失败: {e}")))?;
 
         let time_base = f64::from(stream.time_base());
 
@@ -45,7 +45,7 @@ impl AudioDecoder {
     pub fn decode_packet_with_pts(&mut self, packet: &Packet) -> Result<(Option<f64>, Vec<f32>)> {
         self.decoder
             .send_packet(packet)
-            .map_err(|e| TermpvError::AudioError(format!("发送音频数据包失败: {e}")))?;
+            .map_err(|e| VtplayError::AudioError(format!("发送音频数据包失败: {e}")))?;
 
         let mut first_pts: Option<f64> = None;
         let mut samples = Vec::new();
@@ -92,7 +92,7 @@ impl AudioDecoder {
                 out_layout,
                 self.target_sample_rate,
             )
-            .map_err(|e| TermpvError::AudioError(format!("初始化音频重采样器失败: {e}")))?;
+            .map_err(|e| VtplayError::AudioError(format!("初始化音频重采样器失败: {e}")))?;
 
             self.resampler = Some(resampler);
         }
@@ -102,7 +102,7 @@ impl AudioDecoder {
 
         resampler
             .run(frame, &mut out_frame)
-            .map_err(|e| TermpvError::AudioError(format!("音频重采样执行失败: {e}")))?;
+            .map_err(|e| VtplayError::AudioError(format!("音频重采样执行失败: {e}")))?;
 
         let raw_bytes = out_frame.data(0);
         let samples = raw_bytes

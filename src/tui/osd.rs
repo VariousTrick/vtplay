@@ -21,7 +21,7 @@ pub const C_TEXT_MUTED: &str = "\x1b[38;2;140;145;165m"; // 优雅中灰副文�
 pub const C_TEXT_DIM: &str = "\x1b[38;2;85;90;110m";     // 暗灰分割与未激活轨道 (#555a6e)
 
 // 功能主题色
-pub const C_CYAN: &str = "\x1b[1;38;2;137;220;235m";     // 冰青 (termpv 标志 / 播放进度)
+pub const C_CYAN: &str = "\x1b[1;38;2;137;220;235m";     // 冰青 (vtplay 标志 / 播放进度)
 pub const C_GREEN: &str = "\x1b[1;38;2;166;227;161m";    // 薄荷绿 (高帧率 / 恢复 / 音量正常)
 pub const C_YELLOW: &str = "\x1b[1;38;2;249;226;175m";   // 暖金 (暂停指示)
 pub const C_PEACH: &str = "\x1b[1;38;2;250;179;135m";    // 蜜桃橙 (音量调节 / 拖拽)
@@ -488,7 +488,7 @@ impl OsdState {
         Some(out)
     }
 
-    /// 渲染 Tab 轻量观影状态栏（移除多余的左下角 termpv 标识，聚焦模式/音量/色彩/倍速/进度）
+    /// 渲染 Tab 轻量观影状态栏（移除多余的左下角 vtplay 标识，聚焦模式/音量/色彩/倍速/进度）
     fn render_stats_hud(&self, out: &mut String, term_w: u16) {
         let cur = format_duration(self.current_secs);
         let tot = format_duration(self.total_secs);
@@ -759,7 +759,7 @@ impl OsdState {
         format!("{c_toast}{plain}{C_RESET}")
     }
 
-    /// 渲染动态快捷键帮助浮层（自动反映 ~/.config/termpv/config.toml 中当前生效的键位）
+    /// 渲染动态快捷键帮助浮层（自动反映 ~/.config/vtplay/config.toml 中当前生效的键位）
     pub fn render_help_overlay(term_w: u16, term_h: u16, rows: &[(String, String)]) -> String {
         let mut out = String::with_capacity(2048);
         let max_rows = (term_h as usize).saturating_sub(5).max(4);
@@ -767,7 +767,7 @@ impl OsdState {
 
         let _ = write!(
             out,
-            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} ⌨  termpv 快捷键速查 (由 config.toml 动态生成) {C_RESET}"
+            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} ⌨  vtplay 快捷键速查 (由 config.toml 动态生成) {C_RESET}"
         );
         let _ = write!(
             out,

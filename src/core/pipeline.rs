@@ -6,7 +6,7 @@ use crate::core::audio_pipeline::{self, AudioCmd};
 use crate::core::decoder::VideoDecoder;
 use crate::core::demuxer::{Demuxer, StreamKind};
 use crate::core::video_pipeline::{self, VideoCmd};
-use crate::error::{Result, TermpvError};
+use crate::error::{Result, VtplayError};
 use crate::render::buffer::RgbFrame;
 use ffmpeg_next::Packet;
 use std::collections::VecDeque;
@@ -147,7 +147,7 @@ impl PlaybackPipeline {
             let has_audio = audio_decoder.is_some();
 
             thread::Builder::new()
-                .name("termpv-demux".into())
+                .name("vtplay-demux".into())
                 .spawn(move || {
                     Self::demux_worker_loop(
                         demuxer,
@@ -164,7 +164,7 @@ impl PlaybackPipeline {
                         loop_playback,
                     );
                 })
-                .map_err(|e| TermpvError::DemuxFailed(format!("派生解封装线程失败: {e}")))?
+                .map_err(|e| VtplayError::DemuxFailed(format!("派生解封装线程失败: {e}")))?
         };
 
         // 5. 派生【线程 2: 独立视频解码 Worker】
@@ -177,7 +177,7 @@ impl PlaybackPipeline {
             let audio_cmd_tx = audio_cmd_tx.clone();
 
             thread::Builder::new()
-                .name("termpv-vdecode".into())
+                .name("vtplay-vdecode".into())
                 .spawn(move || {
                     video_pipeline::run_video_worker(
                         video_decoder,
@@ -191,7 +191,7 @@ impl PlaybackPipeline {
                         running,
                     );
                 })
-                .map_err(|e| TermpvError::VideoDecodeError(format!("派生视频解码线程失败: {e}")))?
+                .map_err(|e| VtplayError::VideoDecodeError(format!("派生视频解码线程失败: {e}")))?
         };
 
         // 6. 派生【线程 3: 独立音频按需解码 Worker】
@@ -200,7 +200,7 @@ impl PlaybackPipeline {
             let running = Arc::clone(&running);
             Some(
                 thread::Builder::new()
-                    .name("termpv-adecode".into())
+                    .name("vtplay-adecode".into())
                     .spawn(move || {
                         audio_pipeline::run_audio_worker(
                             adec,
@@ -210,7 +210,7 @@ impl PlaybackPipeline {
                             running,
                         );
                     })
-                    .map_err(|e| TermpvError::AudioError(format!("派生音频解码线程失败: {e}")))?,
+                    .map_err(|e| VtplayError::AudioError(format!("派生音频解码线程失败: {e}")))?,
             )
         } else {
             None

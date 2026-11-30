@@ -1,4 +1,4 @@
-# termpv (Terminal MPV) 项目开发计划与架构规范
+# vtplay (Terminal MPV) 项目开发计划与架构规范
 
 > **目标**：打造一款兼具「现代终端高清图像协议（Kitty/Sixel）」与「经典字符艺术（Half-block/ASCII）」的高性能、零卡顿、MPV 级交互体验的终端视频播放器。
 
@@ -23,7 +23,7 @@
 ## 二、 架构模块划分
 
 ```
-termpv/
+vtplay/
 ├── Cargo.toml
 ├── README.md                 # 项目介绍与使用指南
 ├── CHANGELOG.md              # 版本迭代日志 (更新至 v0.2.4)
@@ -33,7 +33,7 @@ termpv/
     ├── main.rs               # 程序入口、CLI 参数解析与生命周期调度
     ├── app.rs                # 应用核心调度器（Contain 自适应计算、音视频协同解码）
     ├── config.rs             # CLI 参数定义（RenderMode、音量、循环、日志等）
-    ├── error.rs              # 强类型错误定义 (TermpvError)
+    ├── error.rs              # 强类型错误定义 (VtplayError)
     ├── logger.rs             # TUI 友好的无锁异步文件日志系统
     ├── core/                 # 核心解封装与解码
     │   ├── clock.rs          # 单调高精度 CPU 主时钟，保证 60 FPS 丝滑无卡顿
@@ -114,7 +114,7 @@ termpv/
 - [ ] **模态局部放大与平移模式（Zoom & Pan）**：进入临时放大模式后用 `+`/`-` 缩放、方向键移动取景区域、`0` 复位、`Esc` 退出，避免与常规方向键冲突
 - [ ] **逐帧前进（Frame Step Forward）**：暂停状态下按单键前进一帧并刷新 OSD 时间（后退一帧代价过高，暂不列入）
 - [ ] **播放点书签（Bookmarks）**：按影片持久化记录多个时间点，支持一键跳回
-- [ ] **多语言本地化（i18n）**：类 Factorio 语言包机制（`include_str!` 内置 `TOML` + `~/.config/termpv/locales/` 外部扩展）
+- [ ] **多语言本地化（i18n）**：类 Factorio 语言包机制（`include_str!` 内置 `TOML` + `~/.config/vtplay/locales/` 外部扩展）
 
 #### 第三梯队（底层硬核加固）
 - [ ] **VA-API 硬件解码可选项（`--hwdec auto/vaapi/no`）**：接入 `AVHWDeviceContext` 与 `av_hwframe_transfer_data` 加速 4K / 10-bit HEVC 解码，失败时无缝回退软解

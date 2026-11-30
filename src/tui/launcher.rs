@@ -674,12 +674,12 @@ impl Launcher {
             }
             wln!(
                 out,
-                "\x1b[38;2;246;193;119m       高性能现代化终端媒体播放器 (termpv v0.3.5)\x1b[0m"
+                "\x1b[38;2;246;193;119m       高性能现代化终端媒体播放器 (vtplay v0.3.7)\x1b[0m"
             )?;
         } else {
             wln!(
                 out,
-                "  \x1b[38;2;0;215;215;1m▶ termpv\x1b[0m \x1b[38;2;246;193;119m(v0.3.5)\x1b[0m \x1b[38;2;140;150;170m- 终端极速媒体播放器\x1b[0m"
+                "  \x1b[38;2;0;215;215;1m▶ vtplay\x1b[0m \x1b[38;2;246;193;119m(v0.3.7)\x1b[0m \x1b[38;2;140;150;170m- 终端极速媒体播放器\x1b[0m"
             )?;
         }
         wln!(out)?;
@@ -703,7 +703,7 @@ impl Launcher {
             ),
             (
                 "🚪  退出播放器",
-                "退出 termpv 应用程序",
+                "退出 vtplay 应用程序",
             ),
         ];
 
@@ -1039,7 +1039,7 @@ impl Launcher {
 
         let cfg_path = AppSettings::config_path()
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "~/.config/termpv/config.toml".to_string());
+            .unwrap_or_else(|| "~/.config/vtplay/config.toml".to_string());
         wln!(
             out,
             "  \x1b[38;2;130;140;160m配置文件路径: \x1b[38;2;180;210;235m{cfg_path}\x1b[0m"
