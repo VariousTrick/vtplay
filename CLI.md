@@ -62,11 +62,11 @@ vtplay /path/to/video.mp4 -m half-block --hwdec no
 vtplay /path/to/video.mp4 --hwdec vaapi --log /tmp/vtplay.log
 ```
 
-配合 `yazi` 原位播放（`~/.config/yazi/yazi.toml`）：
+配合 `yazi` 原位播放（`~/.config/yazi/yazi.toml`，Yazi 25+/26+ 语法）：
 
 ```toml
 [opener]
 play = [
-  { run = 'vtplay "$@"', block = true, desc = "Play in terminal (vtplay)" },
+  { run = 'vtplay %s', block = true, for = "unix", desc = "Play in terminal (vtplay)" },
 ]
 ```
