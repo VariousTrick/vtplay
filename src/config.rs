@@ -1,5 +1,6 @@
 // 播放器配置与命令行参数解析模块
 use crate::render::filter::ColorFilterPreset;
+use crate::render::transform::{Rotation, VideoTransform};
 use clap::{Parser, ValueEnum};
 use std::path::PathBuf;
 
@@ -109,6 +110,18 @@ pub struct Config {
     #[arg(long = "lut", value_name = "FILE")]
     pub lut_file: Option<PathBuf>,
 
+    /// 初始画面顺时针旋转角度 (0, 90, 180, 270)
+    #[arg(long = "rotate", value_enum)]
+    pub rotate: Option<Rotation>,
+
+    /// 初始水平镜像翻转
+    #[arg(long = "flip-h", default_value_t = false)]
+    pub flip_h: bool,
+
+    /// 初始垂直翻转
+    #[arg(long = "flip-v", default_value_t = false)]
+    pub flip_v: bool,
+
     /// 初始音量 (0.0 到 2.0)；未显式指定时跟随 config.toml
     #[arg(long = "volume")]
     pub volume: Option<f32>,
@@ -175,6 +188,21 @@ impl Config {
 
     pub fn effective_volume(&self, default: f32) -> f32 {
         self.volume.unwrap_or(default).clamp(0.0, 2.0)
+    }
+
+    pub fn effective_transform(
+        &self,
+        default_rotation_deg: u16,
+        default_flip_h: bool,
+        default_flip_v: bool,
+    ) -> VideoTransform {
+        VideoTransform {
+            rotation: self
+                .rotate
+                .unwrap_or_else(|| Rotation::from_degrees(default_rotation_deg as i32)),
+            flip_h: self.flip_h || default_flip_h,
+            flip_v: self.flip_v || default_flip_v,
+        }
     }
 
     pub fn effective_forward_cache_bytes(&self, is_network: bool) -> usize {

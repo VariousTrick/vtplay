@@ -34,6 +34,7 @@ pub struct App {
     ab_loop_a: Option<f64>,
     ab_loop_b: Option<f64>,
     last_ab_jump_at: Option<Instant>,
+    default_transform: crate::render::transform::VideoTransform,
 }
 
 impl App {
@@ -80,10 +81,45 @@ impl App {
             settings.custom_hue_deg,
             settings.custom_hue_width,
         );
+        let default_transform = effective_config.effective_transform(
+            settings.default_rotation,
+            settings.default_flip_h,
+            settings.default_flip_v,
+        );
+        render_engine.set_transform(default_transform);
+        osd.transform_label = if default_transform.is_identity() {
+            None
+        } else {
+            Some(default_transform.label())
+        };
         if let Some(ref lut_path) = effective_config.lut_file {
             if let Err(err) = render_engine.load_filter_lut(lut_path) {
                 log::warn!("加载外部 .cube LUT 失败: {}", err);
                 osd.trigger_notice("外部 .cube LUT 加载失败，已使用默认预设");
+            }
+        } else if !settings.default_lut.trim().is_empty() {
+            let trimmed = settings.default_lut.trim();
+            let candidate = std::path::Path::new(trimmed);
+            let resolved = if candidate.is_file() {
+                Some(candidate.to_path_buf())
+            } else {
+                crate::tui::settings::config_dir().and_then(|d| {
+                    let dir = d.join("luts");
+                    let direct = dir.join(trimmed);
+                    if direct.is_file() {
+                        return Some(direct);
+                    }
+                    let with_ext = dir.join(format!("{trimmed}.cube"));
+                    if with_ext.is_file() {
+                        return Some(with_ext);
+                    }
+                    None
+                })
+            };
+            if let Some(path) = resolved {
+                if let Err(err) = render_engine.load_filter_lut(&path) {
+                    log::warn!("加载默认 .cube LUT 失败: {}", err);
+                }
             }
         }
         osd.filter_label = render_engine.active_filter_label();
@@ -106,6 +142,7 @@ impl App {
             ab_loop_a: None,
             ab_loop_b: None,
             last_ab_jump_at: None,
+            default_transform,
         }
     }
 
@@ -175,6 +212,14 @@ impl App {
             self.ab_loop_a = None;
             self.ab_loop_b = None;
             self.osd_state.ab_loop = (None, None);
+            if self.settings.reset_transform_on_next {
+                self.render_engine.set_transform(self.default_transform);
+                self.osd_state.transform_label = if self.default_transform.is_identity() {
+                    None
+                } else {
+                    Some(self.default_transform.label())
+                };
+            }
             self.pending_seek_snap = false;
 
             let (last_pts, duration, reached_eof) =
@@ -296,6 +341,7 @@ impl App {
         let mut last_layout = initial_layout;
         let mut last_target_w = init_w;
         let mut last_target_h = init_h;
+        let mut last_transform = self.render_engine.transform();
         let mut last_raw_frame: Option<RgbFrame> = None;
         self.needs_paused_redraw = false;
         let mut final_pts = start_opt.unwrap_or(0.0);
@@ -318,18 +364,22 @@ impl App {
                     RenderMode::Kitty => cur_term_h,
                     _ => cur_term_h.saturating_sub(1).max(1),
                 };
+                let transform_changed = self.render_engine.transform() != last_transform;
                 if mode_changed
+                    || transform_changed
                     || cur_term_w != last_term_w
                     || sidebar_w != last_sidebar_w
                     || cur_video_h != last_layout.term_h
                 {
-                    if sidebar_w != last_sidebar_w
+                    if transform_changed
+                        || sidebar_w != last_sidebar_w
                         || cur_term_w != last_term_w
                         || cur_video_h != last_layout.term_h
                     {
                         write!(out_writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
                         self.osd_state.invalidate_kitty_layers();
                     }
+                    last_transform = self.render_engine.transform();
                     last_term_w = cur_term_w;
                     last_sidebar_w = sidebar_w;
                     let (nl, ntw, nth) = self.calculate_contain_layout(
@@ -390,6 +440,17 @@ impl App {
                         OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
                     out_writer.write_all(help_str.as_bytes())?;
                 }
+                if self.osd_state.show_lut_menu {
+                    let (items, active_idx) = self.render_engine.lut_list_items();
+                    let lut_str = OsdState::render_lut_overlay(
+                        avail_w,
+                        cur_term_h,
+                        &items,
+                        active_idx,
+                        self.osd_state.lut_cursor,
+                    );
+                    out_writer.write_all(lut_str.as_bytes())?;
+                }
                 out_writer.flush()?;
                 thread::sleep(Duration::from_millis(16));
                 continue;
@@ -403,18 +464,22 @@ impl App {
                 RenderMode::Kitty => cur_term_h,
                 _ => cur_term_h.saturating_sub(1).max(1),
             };
+            let transform_changed = self.render_engine.transform() != last_transform;
             if mode_changed
+                || transform_changed
                 || cur_term_w != last_term_w
                 || sidebar_w != last_sidebar_w
                 || cur_video_h != last_layout.term_h
             {
-                if sidebar_w != last_sidebar_w
+                if transform_changed
+                    || sidebar_w != last_sidebar_w
                     || cur_term_w != last_term_w
                     || cur_video_h != last_layout.term_h
                 {
                     write!(out_writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
                     self.osd_state.invalidate_kitty_layers();
                 }
+                last_transform = self.render_engine.transform();
                 last_term_w = cur_term_w;
                 last_sidebar_w = sidebar_w;
                 let (new_layout, new_target_w, new_target_h) = self.calculate_contain_layout(
@@ -472,6 +537,17 @@ impl App {
                     let help_str =
                         OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
                     out_writer.write_all(help_str.as_bytes())?;
+                }
+                if self.osd_state.show_lut_menu {
+                    let (items, active_idx) = self.render_engine.lut_list_items();
+                    let lut_str = OsdState::render_lut_overlay(
+                        avail_w,
+                        cur_term_h,
+                        &items,
+                        active_idx,
+                        self.osd_state.lut_cursor,
+                    );
+                    out_writer.write_all(lut_str.as_bytes())?;
                 }
                 out_writer.flush()?;
                 continue;
@@ -577,6 +653,17 @@ impl App {
                 let help_str = OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
                 out_writer.write_all(help_str.as_bytes())?;
             }
+            if self.osd_state.show_lut_menu {
+                let (items, active_idx) = self.render_engine.lut_list_items();
+                let lut_str = OsdState::render_lut_overlay(
+                    avail_w,
+                    cur_term_h,
+                    &items,
+                    active_idx,
+                    self.osd_state.lut_cursor,
+                );
+                out_writer.write_all(lut_str.as_bytes())?;
+            }
             out_writer.flush()?;
         }
 
@@ -626,7 +713,9 @@ impl App {
             return (layout, 160, 90);
         }
 
-        let vid_aspect = (src_w as f64) / (src_h as f64);
+        let transform = self.render_engine.transform();
+        let (disp_w, disp_h) = transform.display_dimensions(src_w, src_h);
+        let vid_aspect = (disp_w as f64) / (disp_h as f64);
         let max_cols = term_w as f64;
         let max_rows = video_term_h as f64;
 
@@ -678,7 +767,7 @@ impl App {
             term_h: video_term_h,
         };
 
-        let (target_px_w, target_px_h) = match self.render_engine.current_mode() {
+        let (disp_px_w, disp_px_h) = match self.render_engine.current_mode() {
             RenderMode::Kitty => {
                 // 对齐 MPV：在 Kitty 协议模式下，终端具备 GPU 级别的双三次滤波硬件缩放。
                 // 现代高清屏（1080p HiDPI / 2K / 4K）单字符物理宽度通常为 18~24 像素。
@@ -693,7 +782,7 @@ impl App {
                     18
                 };
                 let viewport_px = render_cols as u32 * est_col_width;
-                let raw_w = viewport_px.clamp(1280.min(src_w), src_w).max(2);
+                let raw_w = viewport_px.clamp(1280.min(disp_w), disp_w).max(2);
                 let px_w = (raw_w & !1).max(2);
                 let raw_h = ((px_w as f64) / vid_aspect).round() as u32;
                 let px_h = (raw_h & !1).max(2);
@@ -710,7 +799,7 @@ impl App {
                     10
                 };
                 let viewport_px = render_cols as u32 * est_col_width;
-                let px_w = (viewport_px.clamp(640.min(src_w), 1280.min(src_w)) & !1).max(2);
+                let px_w = (viewport_px.clamp(640.min(disp_w), 1280.min(disp_w)) & !1).max(2);
                 let px_h = (((px_w as f64 / vid_aspect).round() as u32) & !1).max(6);
                 (px_w, px_h)
             }
@@ -739,6 +828,12 @@ impl App {
                 let px_h = ((render_rows as u32 * 2) & !1).max(2);
                 (px_w, px_h)
             }
+        };
+
+        let (target_px_w, target_px_h) = if transform.rotation.swaps_dimensions() {
+            (disp_px_h, disp_px_w)
+        } else {
+            (disp_px_w, disp_px_h)
         };
 
         (layout, target_px_w, target_px_h)
@@ -777,6 +872,64 @@ impl App {
         writer: &mut W,
     ) -> Result<bool> {
         let mut mode_changed = false;
+
+        if self.osd_state.show_lut_menu {
+            let keys = drain_raw_keys(Duration::from_millis(1))?;
+            let (items, _) = self.render_engine.lut_list_items();
+            let total = items.len();
+            for key in keys {
+                use crossterm::event::KeyCode;
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('C') => {
+                        self.osd_state.show_lut_menu = false;
+                        self.needs_paused_redraw = true;
+                        self.osd_state.invalidate_kitty_layers();
+                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        writer.flush()?;
+                        break;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        if total > 0 {
+                            self.osd_state.lut_cursor = if self.osd_state.lut_cursor == 0 {
+                                total - 1
+                            } else {
+                                self.osd_state.lut_cursor - 1
+                            };
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if total > 0 {
+                            self.osd_state.lut_cursor = (self.osd_state.lut_cursor + 1) % total;
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let idx = self.osd_state.lut_cursor;
+                        self.osd_state.show_lut_menu = false;
+                        self.osd_state.invalidate_kitty_layers();
+                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        writer.flush()?;
+                        match self.render_engine.select_filter_index(idx) {
+                            Ok((label, hue, is_original)) => {
+                                self.needs_paused_redraw = true;
+                                self.osd_state.filter_label = if is_original {
+                                    None
+                                } else {
+                                    Some(label.clone())
+                                };
+                                self.osd_state.trigger_filter(label, hue);
+                            }
+                            Err(err) => {
+                                log::warn!("加载外部 .cube LUT 失败: {}", err);
+                                self.osd_state.trigger_notice("外部 .cube LUT 加载失败");
+                            }
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(false);
+        }
 
         if self.osd_state.goto_input.is_some() {
             let keys = drain_raw_keys(Duration::from_millis(1))?;
@@ -1020,11 +1173,57 @@ impl App {
                     };
                     self.osd_state.trigger_filter(label, hue);
                 }
+                PlayerAction::ToggleLutMenu => {
+                    self.osd_state.show_lut_menu = !self.osd_state.show_lut_menu;
+                    if self.osd_state.show_lut_menu {
+                        self.osd_state.show_help = false;
+                        let (_, active_idx) = self.render_engine.lut_list_items();
+                        self.osd_state.lut_cursor = active_idx;
+                    } else {
+                        self.needs_paused_redraw = true;
+                        self.osd_state.invalidate_kitty_layers();
+                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        writer.flush()?;
+                    }
+                }
                 PlayerAction::AdjustFilterHue(delta) => {
                     let (label, hue) = self.render_engine.adjust_filter_hue(delta as f32);
                     self.needs_paused_redraw = true;
                     self.osd_state.filter_label = Some(label.clone());
                     self.osd_state.trigger_filter(label, Some(hue));
+                }
+                PlayerAction::Rotate(delta) => {
+                    let tf = self.render_engine.rotate_by(delta);
+                    self.needs_paused_redraw = true;
+                    self.osd_state.transform_label = if tf.is_identity() {
+                        None
+                    } else {
+                        Some(tf.label())
+                    };
+                    self.osd_state
+                        .trigger_notice(format!("🔄 方向: {}", tf.label()));
+                }
+                PlayerAction::ToggleFlipH => {
+                    let tf = self.render_engine.toggle_flip_h();
+                    self.needs_paused_redraw = true;
+                    self.osd_state.transform_label = if tf.is_identity() {
+                        None
+                    } else {
+                        Some(tf.label())
+                    };
+                    self.osd_state
+                        .trigger_notice(format!("⇄ 方向: {}", tf.label()));
+                }
+                PlayerAction::ToggleFlipV => {
+                    let tf = self.render_engine.toggle_flip_v();
+                    self.needs_paused_redraw = true;
+                    self.osd_state.transform_label = if tf.is_identity() {
+                        None
+                    } else {
+                        Some(tf.label())
+                    };
+                    self.osd_state
+                        .trigger_notice(format!("⇅ 方向: {}", tf.label()));
                 }
                 PlayerAction::ToggleOsd => {
                     self.osd_state.toggle_stats();
@@ -1047,6 +1246,12 @@ impl App {
                 PlayerAction::ResetState => {
                     self.render_engine.reset_filter();
                     self.osd_state.filter_label = None;
+                    self.render_engine.set_transform(self.default_transform);
+                    self.osd_state.transform_label = if self.default_transform.is_identity() {
+                        None
+                    } else {
+                        Some(self.default_transform.label())
+                    };
                     self.speed = 1.0;
                     self.clock.set_speed(1.0);
                     pipeline.set_speed(1.0);
@@ -1055,7 +1260,8 @@ impl App {
                     self.ab_loop_b = None;
                     self.osd_state.ab_loop = (None, None);
                     self.needs_paused_redraw = true;
-                    self.osd_state.trigger_notice("🔄 已重置: 1.0x 原速 / 原画 / 无循环");
+                    self.osd_state
+                        .trigger_notice("🔄 已重置: 1.0x 原速 / 原画 / 默认方向 / 无循环");
                 }
                 PlayerAction::GotoTime => {
                     self.osd_state.goto_input = Some(String::new());

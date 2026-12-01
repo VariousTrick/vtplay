@@ -13,8 +13,12 @@
 | `m` | 切换渲染模式（`Kitty` → `Sixel`(若支持) → `Sextant` → `HalfBlock` → `Braille` → `ASCII`） | `cycle-mode` |
 | `h` | **切换解码方式**（运行时热重建：`H/W` 硬件加速 ⇄ `S/W` CPU 软解） | `toggle-hwdec` |
 | `c` | 切换 3D LUT 色彩风格（`原画` / `高反差黑白` / `自定义拧色` / `~/.config/vtplay/luts/*.cube`） | `cycle-filter` |
+| `C` | **打开 / 关闭 LUT 列表选择浮层**（`↑`/`↓` 选片，按 `Enter` 立即应用并懒加载） | `lut-menu` |
 | `{` / `}` | 实时旋转自定义留色色相中心（`-10°` / `+10°`，起始中心与幅度可在 `config.toml` 配置 `custom_hue_deg` / `custom_hue_width`） | `hue -10` / `hue +10` |
-| `R` | **一键重置默认状态**（1.0x 原速 / 原画滤镜 / 清除 A-B 循环） | `reset` |
+| `r` | 顺时针旋转画面 90°（`0°` → `90°` → `180°` → `270°`） | `rotate +90` |
+| `M` | 水平镜像翻转画面 | `flip-h` |
+| `V` | 垂直翻转画面 | `flip-v` |
+| `R` | **一键重置默认状态**（1.0x 原速 / 原画滤镜 / 默认方向 / 清除 A-B 循环） | `reset` |
 | `?` / `F1` | **打开 / 关闭动态快捷键帮助浮层**（实时反映 `config.toml` 生效键位） | `help` |
 | `o` | **显示 / 隐藏左上角诊断面板**（文件/缓存/FPS/分辨率/解码/音频） | `osd` |
 | `Tab` | **显示 / 隐藏底部轻量进度控制条**（时间/进度条/模式/音量/滤镜/倍速） | `bottom-bar` |
@@ -58,6 +62,11 @@ default_volume = 1.00
 speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
 custom_hue_deg = 355.0         # 自定义拧色初始色相中心 (0.0 ~ 360.0 度)
 custom_hue_width = 24.0        # 自定义拧色保留色相半宽幅度 (5.0 ~ 90.0 度)
+default_lut = ""               # 默认启动加载的外部 .cube 文件名或路径（留空则按原画启动）
+default_rotation = 0           # 默认画面顺时针旋转角度 (0 / 90 / 180 / 270)
+default_flip_h = false         # 默认是否水平镜像
+default_flip_v = false         # 默认是否垂直翻转
+reset_transform_on_next = true # 切集时是否自动重置方向为默认（false 则跨集保持）
 
 [osd]
 font = ""                      # 自定义字体路径或字体名（留空走系统默认，例: "/path/to/font.ttf"）
@@ -100,9 +109,11 @@ text = "#e6ebf5"               # 主文本色
 | `speed-up` / `speed-down` / `speed-reset` | 按 `speed_step` 增减或重置为 `1.00x` | `"]" = "speed-up"` |
 | `volume <+增量/-减量>` | 调节音量（小数或百分比） | `"+" = "volume +0.05"` / `"+" = "volume +5%"` |
 | `hue <+度/-度>` | 旋转自定义留色色相中心 | `"{" = "hue -10"` / `"}" = "hue +10"` |
+| `rotate <+度/-度/0>` | 旋转画面指定角度（`0` 重置为 `0°`） | `"r" = "rotate +90"` / `"0" = "rotate 0"` |
+| `flip-h` / `flip-v` | 水平镜像 / 垂直翻转画面 | `"M" = "flip-h"` / `"V" = "flip-v"` |
 | `pause` / `mute` / `quit` | 暂停、静音、退出 | `"space" = "pause"` |
 | `ab-loop` / `goto-time` / `reset` / `help` / `osd` / `bottom-bar` / `close` | A-B 循环、时间输入跳转、重置、帮助、诊断面板、底栏、分层关闭 | `"l" = "ab-loop"` / `"g" = "goto-time"` |
-| `cycle-mode` / `toggle-hwdec` / `cycle-filter` | 切换渲染后端 / 运行时切换硬软解 / 切换色彩滤镜 | `"m" = "cycle-mode"` / `"h" = "toggle-hwdec"` |
+| `cycle-mode` / `toggle-hwdec` / `cycle-filter` / `lut-menu` | 切换渲染后端 / 运行时切换硬软解 / 轮切色彩滤镜 / 打开 LUT 列表 | `"m" = "cycle-mode"` / `"C" = "lut-menu"` |
 | `playlist` / `playlist-up` / `playlist-down` | 播放列表开关与光标移动 | `"p" = "playlist"` |
 | `playlist-tab-prev` / `playlist-tab-next` / `playlist-tab <1-3>` | 播放列表 Tab 切换 | `"shift+right" = "playlist-tab-next"` |
 | `playlist-play` / `playlist-remove` / `favorite` / `auto-next` | 播放选中、移除、收藏、切四态连播 | `"enter" = "playlist-play"` |

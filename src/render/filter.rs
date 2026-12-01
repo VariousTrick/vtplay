@@ -175,6 +175,70 @@ impl ColorFilter {
         None
     }
 
+    /// 返回所有可选滤镜列表（内置预设 + 外部 .cube 索引）及当前激活项索引
+    pub fn list_items(&self) -> (Vec<String>, usize) {
+        let mut items = vec![
+            ColorFilterPreset::Original.display_name().to_string(),
+            ColorFilterPreset::NoirBw.display_name().to_string(),
+            ColorFilterPreset::CustomHue.display_name().to_string(),
+        ];
+        for ext in &self.external_luts {
+            items.push(format!("LUT · {}", ext.name));
+        }
+        let active_idx = if let Some(ext_idx) = self.active_external {
+            3 + ext_idx
+        } else {
+            match self.preset {
+                ColorFilterPreset::Original => 0,
+                ColorFilterPreset::NoirBw => 1,
+                ColorFilterPreset::CustomHue => 2,
+            }
+        };
+        (items, active_idx)
+    }
+
+    /// 按列表索引直接激活内置预设或按需懒加载外部 .cube LUT
+    pub fn select_index(&mut self, idx: usize) -> Result<(String, Option<u16>, bool), String> {
+        match idx {
+            0 => {
+                self.active_external = None;
+                self.preset = ColorFilterPreset::Original;
+                self.rebuild_lut();
+                Ok((
+                    ColorFilterPreset::Original.display_name().to_string(),
+                    None,
+                    true,
+                ))
+            }
+            1 => {
+                self.active_external = None;
+                self.preset = ColorFilterPreset::NoirBw;
+                self.rebuild_lut();
+                Ok((
+                    ColorFilterPreset::NoirBw.display_name().to_string(),
+                    None,
+                    false,
+                ))
+            }
+            2 => {
+                self.active_external = None;
+                self.preset = ColorFilterPreset::CustomHue;
+                self.rebuild_lut();
+                Ok((
+                    ColorFilterPreset::CustomHue.display_name().to_string(),
+                    Some(self.custom_hue_deg()),
+                    false,
+                ))
+            }
+            n => {
+                let ext_idx = n - 3;
+                self.activate_external(ext_idx)?;
+                let label = self.active_label().unwrap_or_default();
+                Ok((label, None, false))
+            }
+        }
+    }
+
     /// 循环切换内置预设与 ~/.config/vtplay/luts/ 下的外部 .cube LUT（按需懒加载）
     /// 返回: (显示名称, 可选自定义色相角度, 是否为原画)
     pub fn cycle_preset(&mut self) -> (String, Option<u16>, bool) {

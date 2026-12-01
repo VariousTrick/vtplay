@@ -4,6 +4,7 @@
 use crate::config::RenderMode;
 use crate::tui::pixel_osd::{OsdPosition, PixelFontRenderer};
 use crate::tui::settings::ColorTheme;
+use crate::tui::text_width::pad_to_width;
 use std::fmt::Write as FmtWrite;
 use std::time::{Duration, Instant};
 
@@ -47,7 +48,7 @@ pub enum OsdPopupKind {
         b: Option<f64>,
     },
     Speed(f64),
-    Notice(&'static str),
+    Notice(String),
 }
 
 /// 瞬态浮层结构体（支持生命周期定时器与自动淡化）
@@ -102,8 +103,17 @@ pub struct OsdState {
     /// 是否开启快捷键帮助浮层（按 ? 或 F1 键呼出）
     pub show_help: bool,
 
+    /// 是否开启 LUT 列表选择浮层（按 C 键呼出）
+    pub show_lut_menu: bool,
+
+    /// LUT 列表浮层当前高亮光标索引
+    pub lut_cursor: usize,
+
     /// 非默认色彩滤镜提示标签（仅非原画时展示，保持常态极简）
     pub filter_label: Option<String>,
+
+    /// 非默认画面方向变换标签（如 "90° + 水平镜像"）
+    pub transform_label: Option<String>,
 
     /// 当前倍速 (1.0 为原速)
     pub speed: f64,
@@ -167,7 +177,10 @@ impl Default for OsdState {
             show_bottom_bar: false,
             show_stats: false,
             show_help: false,
+            show_lut_menu: false,
+            lut_cursor: 0,
             filter_label: None,
+            transform_label: None,
             speed: 1.0,
             ab_loop: (None, None),
             goto_input: None,
@@ -275,9 +288,9 @@ impl OsdState {
     }
 
     /// 触发通用短消息提示（1.5 秒自动淡出）
-    pub fn trigger_notice(&mut self, msg: &'static str) {
+    pub fn trigger_notice(&mut self, msg: impl Into<String>) {
         self.active_popup = Some(OsdPopup::new(
-            OsdPopupKind::Notice(msg),
+            OsdPopupKind::Notice(msg.into()),
             Duration::from_millis(1500),
         ));
     }
@@ -610,11 +623,12 @@ impl OsdState {
                 self.fps, self.dropped_frames
             ),
             format!(
-                "Video: {}x{}   Decode: {}   Filter: {}",
+                "Video: {}x{}   Decode: {}   Filter: {}   Dir: {}",
                 self.source_width,
                 self.source_height,
                 self.decode_label,
-                self.filter_label.as_deref().unwrap_or("原画")
+                self.filter_label.as_deref().unwrap_or("原画"),
+                self.transform_label.as_deref().unwrap_or("0°")
             ),
             format!(
                 "Audio: {}Hz {}ch   Vol: {}%   Speed: {:.2}x",
@@ -774,7 +788,7 @@ impl OsdState {
                 _ => "A-B Cleared".to_string(),
             },
             OsdPopupKind::Speed(spd) => format!("{spd:.2}x"),
-            OsdPopupKind::Notice(msg) => msg.to_string(),
+            OsdPopupKind::Notice(msg) => msg.clone(),
         };
         (text, default_toast)
     }
@@ -810,6 +824,59 @@ impl OsdState {
                 out,
                 "\x1b[{row_y};{start_col}H{C_BAR_BG} {C_YELLOW}{key:<16}{C_RESET}{C_BAR_BG} {C_TEXT_MAIN}{desc:<30}{C_RESET}"
             );
+        }
+        out
+    }
+
+    /// 渲染 LUT 列表选择浮层（内置预设 + ~/.config/vtplay/luts/*.cube）
+    pub fn render_lut_overlay(
+        term_w: u16,
+        term_h: u16,
+        items: &[String],
+        active_idx: usize,
+        cursor_idx: usize,
+    ) -> String {
+        let mut out = String::with_capacity(2048);
+        let max_rows = (term_h as usize).saturating_sub(6).max(4);
+        let box_w = 52usize;
+        let start_col = if term_w as usize > box_w + 4 {
+            (term_w - box_w as u16) / 2
+        } else {
+            2
+        };
+
+        let _ = write!(
+            out,
+            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} 🎨 色彩滤镜 / 外部 .cube LUT 列表 ({} 项) {C_RESET}",
+            items.len()
+        );
+        let _ = write!(
+            out,
+            "\x1b[3;{start_col}H{C_TEXT_MUTED} ↑/↓(j/k) 选择  Enter 应用  Esc/C 关闭{C_RESET}"
+        );
+
+        let total = items.len();
+        let scroll = if cursor_idx >= max_rows {
+            (cursor_idx + 1).saturating_sub(max_rows)
+        } else {
+            0
+        };
+
+        for (vis_i, idx) in (scroll..total).take(max_rows).enumerate() {
+            let row_y = 5 + vis_i;
+            if row_y >= term_h as usize {
+                break;
+            }
+            let item = &items[idx];
+            let is_cursor = idx == cursor_idx;
+            let is_active = idx == active_idx;
+            let prefix = if is_cursor { "▶" } else { " " };
+            let mark = if is_active { "✓" } else { " " };
+            let bg = if is_cursor { C_BADGE_BG } else { C_BAR_BG };
+            let fg = if is_active { C_GREEN } else if is_cursor { C_YELLOW } else { C_TEXT_MAIN };
+            let line = format!("{prefix} {mark} {item}");
+            let padded = pad_to_width(&line, box_w.saturating_sub(2));
+            let _ = write!(out, "\x1b[{row_y};{start_col}H{bg}{fg} {padded} {C_RESET}");
         }
         out
     }

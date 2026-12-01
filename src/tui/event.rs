@@ -18,10 +18,18 @@ pub enum PlayerAction {
     CycleRenderMode,
     /// 运行时切换硬件/软件解码 (默认 h)
     ToggleHwdec,
-    /// 切换色彩风格滤镜（原画 -> 暗调留肤 -> 罪恶之城红 -> 赛博蓝等）
+    /// 切换色彩风格滤镜（原画 -> 黑白反差 -> 自定义拧色 -> 外部 .cube）
     CycleColorFilter,
+    /// 打开 / 关闭 LUT 列表选择浮层 (C)
+    ToggleLutMenu,
     /// 实时旋转自定义留色色相角度（度）
     AdjustFilterHue(i16),
+    /// 画面顺时针旋转指定角度（度；0 表示重置为 0°）
+    Rotate(i16),
+    /// 切换水平镜像翻转 (M)
+    ToggleFlipH,
+    /// 切换垂直翻转 (V)
+    ToggleFlipV,
     /// 切换 OSD 详细诊断面板 (o)
     ToggleOsd,
     /// 切换底部轻量观影控制条 (Tab)
@@ -258,10 +266,21 @@ pub fn parse_action(spec: &str) -> Option<PlayerAction> {
         "cycle-mode" | "mode" => Some(PlayerAction::CycleRenderMode),
         "toggle-hwdec" => Some(PlayerAction::ToggleHwdec),
         "cycle-filter" | "filter" => Some(PlayerAction::CycleColorFilter),
+        "lut-menu" | "luts" => Some(PlayerAction::ToggleLutMenu),
         "hue" => {
             let deg = arg?.trim_start_matches('+').parse::<i16>().ok()?;
             Some(PlayerAction::AdjustFilterHue(deg))
         }
+        "rotate" => {
+            let deg = arg
+                .unwrap_or("+90")
+                .trim_start_matches('+')
+                .parse::<i16>()
+                .ok()?;
+            Some(PlayerAction::Rotate(deg))
+        }
+        "flip-h" | "mirror-h" => Some(PlayerAction::ToggleFlipH),
+        "flip-v" | "mirror-v" => Some(PlayerAction::ToggleFlipV),
         "osd" | "stats" => Some(PlayerAction::ToggleOsd),
         "bottom-bar" | "bar" => Some(PlayerAction::ToggleBottomBar),
         "help" => Some(PlayerAction::ToggleHelp),
@@ -315,8 +334,14 @@ pub fn format_action(action: PlayerAction) -> String {
         PlayerAction::CycleRenderMode => "cycle-mode".to_string(),
         PlayerAction::ToggleHwdec => "toggle-hwdec".to_string(),
         PlayerAction::CycleColorFilter => "cycle-filter".to_string(),
+        PlayerAction::ToggleLutMenu => "lut-menu".to_string(),
         PlayerAction::AdjustFilterHue(d) if d >= 0 => format!("hue +{d}"),
         PlayerAction::AdjustFilterHue(d) => format!("hue {d}"),
+        PlayerAction::Rotate(0) => "rotate 0".to_string(),
+        PlayerAction::Rotate(d) if d > 0 => format!("rotate +{d}"),
+        PlayerAction::Rotate(d) => format!("rotate {d}"),
+        PlayerAction::ToggleFlipH => "flip-h".to_string(),
+        PlayerAction::ToggleFlipV => "flip-v".to_string(),
         PlayerAction::ToggleOsd => "osd".to_string(),
         PlayerAction::ToggleBottomBar => "bottom-bar".to_string(),
         PlayerAction::ToggleHelp => "help".to_string(),
@@ -363,8 +388,14 @@ pub fn describe_action(action: PlayerAction) -> String {
         PlayerAction::CycleRenderMode => "切换渲染模式".to_string(),
         PlayerAction::ToggleHwdec => "切换硬件解码 / CPU 软解".to_string(),
         PlayerAction::CycleColorFilter => "切换 3D LUT 色彩风格".to_string(),
+        PlayerAction::ToggleLutMenu => "打开 / 关闭 LUT 列表菜单".to_string(),
         PlayerAction::AdjustFilterHue(d) if d > 0 => format!("自定义色相 +{d}°"),
         PlayerAction::AdjustFilterHue(d) => format!("自定义色相 {d}°"),
+        PlayerAction::Rotate(0) => "重置画面方向为 0°".to_string(),
+        PlayerAction::Rotate(d) if d > 0 => format!("顺时针旋转画面 +{d}°"),
+        PlayerAction::Rotate(d) => format!("逆时针旋转画面 {d}°"),
+        PlayerAction::ToggleFlipH => "水平镜像翻转".to_string(),
+        PlayerAction::ToggleFlipV => "垂直翻转".to_string(),
         PlayerAction::ToggleOsd => "显示 / 隐藏左上角诊断面板".to_string(),
         PlayerAction::ToggleBottomBar => "显示 / 隐藏底部进度控制条".to_string(),
         PlayerAction::ToggleHelp => "打开 / 关闭快捷键帮助".to_string(),
@@ -446,6 +477,10 @@ impl Default for KeyMap {
             (KeyCombo::new(Char('m')), PlayerAction::CycleRenderMode),
             (KeyCombo::new(Char('h')), PlayerAction::ToggleHwdec),
             (KeyCombo::new(Char('c')), PlayerAction::CycleColorFilter),
+            (KeyCombo::new(Char('C')), PlayerAction::ToggleLutMenu),
+            (KeyCombo::new(Char('r')), PlayerAction::Rotate(90)),
+            (KeyCombo::new(Char('M')), PlayerAction::ToggleFlipH),
+            (KeyCombo::new(Char('V')), PlayerAction::ToggleFlipV),
             (KeyCombo::new(Char('{')), PlayerAction::AdjustFilterHue(-10)),
             (KeyCombo::new(Char('}')), PlayerAction::AdjustFilterHue(10)),
             (KeyCombo::new(Char('o')), PlayerAction::ToggleOsd),

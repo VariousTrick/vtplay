@@ -23,6 +23,9 @@ vtplay [OPTIONS] [FILE]
 | `--mode` | `-m` | `auto` / `kitty` / `sixel` / `sextant` / `half-block` / `braille` / `ascii` | 跟随配置（初始 `auto`） | 初始渲染模式；`sixel`/`kitty` 不支持时自动提示并回退 |
 | `--filter` | `-f` | `original` / `noir-bw` / `custom-hue` | `original` | 初始内置色彩风格滤镜（播放中可按 `c` 轮换，含 `~/.config/vtplay/luts/*.cube`） |
 | `--lut` | - | `<FILE>` | 无 | 直接加载指定路径的外部 `.cube` 3D LUT 调色文件 |
+| `--rotate` | - | `0` / `90` / `180` / `270` | 跟随配置（初始 `0`） | 初始画面顺时针旋转角度 |
+| `--flip-h` | - | 开关 | `false` | 初始开启水平镜像翻转 |
+| `--flip-v` | - | 开关 | `false` | 初始开启垂直翻转 |
 | `--volume` | - | `<VOLUME>` (`f32`) | 跟随配置（初始 `1.0`） | 初始音量（范围 `0.0` ~ `2.0`） |
 | `--mute` | - | 开关 | `false` | 静音启动 |
 | `--loop` | `-l` | 开关 | `false` | 循环播放当前媒体 |

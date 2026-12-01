@@ -272,6 +272,16 @@ pub struct AppSettings {
     pub custom_hue_deg: f32,
     /// 自定义拧色滤镜保留色相半宽幅度（度，5.0 ~ 90.0，默认 24.0）
     pub custom_hue_width: f32,
+    /// 默认启动加载的外部 .cube LUT 文件名或路径（留空则按原画启动）
+    pub default_lut: String,
+    /// 默认画面顺时针旋转角度 (0 / 90 / 180 / 270)
+    pub default_rotation: u16,
+    /// 默认是否开启水平镜像
+    pub default_flip_h: bool,
+    /// 默认是否开启垂直翻转
+    pub default_flip_v: bool,
+    /// 切换下一集时是否自动重置画面旋转/镜像为默认方向
+    pub reset_transform_on_next: bool,
     /// OSD 像素字体路径或字体名（留空则使用系统默认，不扫描 mpv 目录）
     pub osd_font: String,
     /// OSD 像素字体大小（仅 Kitty 模式生效，默认 28.0）
@@ -306,6 +316,11 @@ impl Default for AppSettings {
             speed_step: 0.10,
             custom_hue_deg: 355.0,
             custom_hue_width: 24.0,
+            default_lut: String::new(),
+            default_rotation: 0,
+            default_flip_h: false,
+            default_flip_v: false,
+            reset_transform_on_next: true,
             osd_font: String::new(),
             osd_font_size: 28.0,
             osd_position: OsdPosition::TopLeft,
@@ -378,7 +393,15 @@ impl AppSettings {
         out.push_str(&format!("default_volume = {:.2}\n", self.default_volume));
         out.push_str(&format!("speed_step = {:.2}\n", self.speed_step));
         out.push_str(&format!("custom_hue_deg = {:.1}\n", self.custom_hue_deg));
-        out.push_str(&format!("custom_hue_width = {:.1}\n\n", self.custom_hue_width));
+        out.push_str(&format!("custom_hue_width = {:.1}\n", self.custom_hue_width));
+        out.push_str(&format!("default_lut = \"{}\"\n", self.default_lut));
+        out.push_str(&format!("default_rotation = {}\n", self.default_rotation));
+        out.push_str(&format!("default_flip_h = {}\n", self.default_flip_h));
+        out.push_str(&format!("default_flip_v = {}\n", self.default_flip_v));
+        out.push_str(&format!(
+            "reset_transform_on_next = {}\n\n",
+            self.reset_transform_on_next
+        ));
 
         out.push_str("[osd]\n");
         out.push_str(&format!("font = \"{}\"\n", self.osd_font));
@@ -508,6 +531,34 @@ impl AppSettings {
                     "custom_hue_width" => {
                         if let Ok(v) = val.parse::<f32>() {
                             settings.custom_hue_width = v.clamp(5.0, 90.0);
+                        }
+                    }
+                    "default_lut" => {
+                        settings.default_lut = unquote_toml(val);
+                    }
+                    "default_rotation" => {
+                        if let Ok(v) = val.parse::<i32>() {
+                            settings.default_rotation = match v.rem_euclid(360) {
+                                90 => 90,
+                                180 => 180,
+                                270 => 270,
+                                _ => 0,
+                            };
+                        }
+                    }
+                    "default_flip_h" => {
+                        if let Some(b) = parse_bool_val(val) {
+                            settings.default_flip_h = b;
+                        }
+                    }
+                    "default_flip_v" => {
+                        if let Some(b) = parse_bool_val(val) {
+                            settings.default_flip_v = b;
+                        }
+                    }
+                    "reset_transform_on_next" => {
+                        if let Some(b) = parse_bool_val(val) {
+                            settings.reset_transform_on_next = b;
                         }
                     }
                     "osd_font_size" => {

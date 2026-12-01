@@ -7,6 +7,7 @@ pub mod halfblock;
 pub mod kitty;
 pub mod sextant;
 pub mod sixel;
+pub mod transform;
 
 use crate::config::RenderMode;
 use crate::error::Result;
@@ -18,6 +19,7 @@ use crate::render::halfblock::HalfBlockRenderer;
 use crate::render::kitty::KittyRenderer;
 use crate::render::sextant::SextantRenderer;
 use crate::render::sixel::SixelRenderer;
+use crate::render::transform::{Rotation, VideoTransform};
 use std::io::Write;
 
 /// 屏幕布局与居中排版参数
@@ -41,6 +43,8 @@ pub struct RenderEngine {
     kitty: KittyRenderer,
     sixel: SixelRenderer,
     filter: ColorFilter,
+    transform: VideoTransform,
+    transform_scratch: Vec<u8>,
 }
 
 impl RenderEngine {
@@ -65,6 +69,8 @@ impl RenderEngine {
             kitty: KittyRenderer::new(),
             sixel: SixelRenderer::new(),
             filter: ColorFilter::with_hue_config(filter_preset, custom_hue_deg, custom_hue_width),
+            transform: VideoTransform::default(),
+            transform_scratch: Vec::new(),
         }
     }
 
@@ -175,18 +181,59 @@ impl RenderEngine {
         self.filter.active_label()
     }
 
+    /// 获取 LUT 菜单项列表与当前激活索引
+    pub fn lut_list_items(&self) -> (Vec<String>, usize) {
+        self.filter.list_items()
+    }
+
+    /// 按索引选择滤镜或懒加载外部 .cube LUT
+    pub fn select_filter_index(
+        &mut self,
+        idx: usize,
+    ) -> std::result::Result<(String, Option<u16>, bool), String> {
+        self.filter.select_index(idx)
+    }
+
     /// 重置色彩滤镜为原画
     pub fn reset_filter(&mut self) {
         self.filter.reset();
     }
 
-    /// 渲染当前帧到终端（先执行 3D LUT 色彩风格化，再结合 Layout 居中输出）
+    pub fn transform(&self) -> VideoTransform {
+        self.transform
+    }
+
+    pub fn set_transform(&mut self, transform: VideoTransform) {
+        self.transform = transform;
+    }
+
+    pub fn rotate_by(&mut self, delta_deg: i16) -> VideoTransform {
+        if delta_deg == 0 {
+            self.transform.rotation = Rotation::Deg0;
+        } else {
+            self.transform.rotation = self.transform.rotation.rotate_by(delta_deg);
+        }
+        self.transform
+    }
+
+    pub fn toggle_flip_h(&mut self) -> VideoTransform {
+        self.transform.flip_h = !self.transform.flip_h;
+        self.transform
+    }
+
+    pub fn toggle_flip_v(&mut self) -> VideoTransform {
+        self.transform.flip_v = !self.transform.flip_v;
+        self.transform
+    }
+
+    /// 渲染当前帧到终端（先执行方向变换，再执行 3D LUT 色彩风格化，最后结合 Layout 居中输出）
     pub fn render_frame<W: Write>(
         &mut self,
         frame: &mut RgbFrame,
         layout: &Layout,
         writer: &mut W,
     ) -> Result<()> {
+        self.transform.apply(frame, &mut self.transform_scratch);
         self.filter.apply_in_place(&mut frame.data);
         match self.current_mode {
             RenderMode::Kitty => self.kitty.render(frame, layout, writer),
