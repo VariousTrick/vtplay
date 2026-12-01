@@ -4,6 +4,22 @@
 
 ---
 
+## [0.3.8] - 2026-12-01
+
+### 🎨 Unicode 六分块 / Sixel 渲染 + 外部 `.cube` 3D LUT 懒加载 + 缓存可配置
+- **零外部依赖 `Sextant (2×3)` 与 `Sixel` 渲染后端**：
+  - 新增 `src/render/sextant.rs`（Unicode 13.0 六分块 `2×3` 字符渲染，按亮度阈值双色分组）与 `src/render/sixel.rs`（DA1 `\x1b[c` 属性 `4` 能力探测 + 216 色有序抖动 + 单次遍历桶式 RLE 编码）；
+  - 不支持 Kitty 或 Sixel 的终端在按 `m` 轮切时自动跳过对应协议，显式指定但终端不支持时明确 Toast 提示并回退通用 `HalfBlock`（或由不支持 Kitty 的 Sixel 终端自动升级 Sixel）。
+- **外部 `.cube` 3D LUT 支持与内置滤镜精简**：
+  - 精简内置预设为 `Original`（原画）、`NoirBw`（高反差黑白）与 `CustomHue`（可配置拧色旋钮，`config.toml` 支持自由配置初始中心 `custom_hue_deg` 与半宽幅度 `custom_hue_width`）；
+  - 支持通过 `--lut <FILE>` 或扫描 `~/.config/vtplay/luts/*.cube` 加载任意尺寸（`2..=128`）标准 `.cube` 3D LUT，采用**启动仅建索引 + 切换按需懒加载**，兼容 `DOMAIN_MIN`/`DOMAIN_MAX` 重采样与 R-fastest 轴序重排。
+- **可配置前向与回看缓存**：
+  - 新增 `--cache-mb`（`8 ~ 2048 MB`）及 `config.toml` / 启动器设置中的 `cache_mb`（`16 ~ 2048 MB`）与 `back_cache_mb`（`8 ~ 512 MB`，本地文件自动限制在 `32 MB` 内）。
+- **文档与 AUR 发布**：
+  - 修正 `CLI.md` 中的 Yazi 25+/26+ `vtplay %s` 配置语法；正式上架 Arch User Repository（`vtplay 0.3.8-1`）。
+
+---
+
 ## [0.3.7] - 2026-11-30
 
 ### 🔊 模块化音视频管线重构 + Kitty POSIX 共享内存传输

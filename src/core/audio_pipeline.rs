@@ -41,6 +41,7 @@ pub(crate) fn run_audio_worker(
     let mut current_epoch = 0u64;
     let mut awaiting_video_snap = true;
     let mut awaiting_first_frame_pts = true;
+    let mut audio_err_count: u64 = 0;
     let mut discard_before_pts: Option<f64> = None;
 
     let mut history_packets: VecDeque<(f64, Packet)> = VecDeque::new();
@@ -182,14 +183,22 @@ pub(crate) fn run_audio_worker(
             discard_before_pts = None;
         }
 
-        if let Ok((frame_pts, samples)) = decoder.decode_packet_with_pts(&pkt) {
-            if !samples.is_empty() {
-                if awaiting_first_frame_pts {
-                    let true_pts = frame_pts.unwrap_or(pkt_pts);
-                    player.set_base_pts(true_pts);
-                    awaiting_first_frame_pts = false;
+        match decoder.decode_packet_with_pts(&pkt) {
+            Ok((frame_pts, samples)) => {
+                if !samples.is_empty() {
+                    if awaiting_first_frame_pts {
+                        let true_pts = frame_pts.unwrap_or(pkt_pts);
+                        player.set_base_pts(true_pts);
+                        awaiting_first_frame_pts = false;
+                    }
+                    player.push_samples(&samples);
                 }
-                player.push_samples(&samples);
+            }
+            Err(e) => {
+                audio_err_count += 1;
+                if audio_err_count <= 5 || audio_err_count % 50 == 0 {
+                    log::warn!("音频解码异常 (累计 {} 次): {}", audio_err_count, e);
+                }
             }
         }
 

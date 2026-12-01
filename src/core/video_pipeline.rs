@@ -41,11 +41,13 @@ pub(crate) fn run_video_worker(
     earliest_cache_pts: Arc<AtomicU64>,
     max_history_bytes: usize,
     running: Arc<AtomicBool>,
+    is_eof: Arc<AtomicBool>,
 ) {
     let mut current_render_gen = 0u64;
     let mut current_demux_epoch = 0u64;
     let mut fast_forward_target: Option<f64> = None;
     let mut need_audio_snap = true;
+    let mut decode_err_count: u64 = 0;
     let time_base = decoder.time_base();
 
     let mut history_packets: VecDeque<(f64, bool, Packet)> = VecDeque::new();
@@ -292,21 +294,38 @@ pub(crate) fn run_video_worker(
             continue;
         }
 
-        let frames = match packet_opt {
+        let (frames, hit_eof) = match packet_opt {
             Some(packet) => {
-                if let Some(target) = fast_forward_target {
-                    decoder
-                        .decode_packet_from_pts(&packet, target, target_w, target_h)
-                        .unwrap_or_default()
+                let res = if let Some(target) = fast_forward_target {
+                    decoder.decode_packet_from_pts(&packet, target, target_w, target_h)
                 } else {
-                    decoder
-                        .decode_packet(&packet, target_w, target_h)
-                        .unwrap_or_default()
-                }
+                    decoder.decode_packet(&packet, target_w, target_h)
+                };
+                let decoded = match res {
+                    Ok(f) => f,
+                    Err(e) => {
+                        decode_err_count += 1;
+                        if decode_err_count <= 5 || decode_err_count % 50 == 0 {
+                            log::warn!("视频解码异常 (累计 {} 次): {}", decode_err_count, e);
+                        }
+                        Vec::new()
+                    }
+                };
+                (decoded, false)
             }
             None => {
-                decoder.flush();
-                Vec::new()
+                let mut drained = match decoder.drain_eof(target_w, target_h) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        decode_err_count += 1;
+                        log::warn!("视频 EOF 排空异常: {}", e);
+                        Vec::new()
+                    }
+                };
+                if let Some(target) = fast_forward_target {
+                    drained.retain(|f| f.pts >= target);
+                }
+                (drained, true)
             }
         };
 
@@ -335,6 +354,10 @@ pub(crate) fn run_video_worker(
             }
             q.push_back((current_render_gen, frame));
             cvar.notify_all();
+        }
+
+        if hit_eof {
+            is_eof.store(true, Ordering::Release);
         }
     }
 }

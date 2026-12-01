@@ -580,6 +580,29 @@ impl App {
             out_writer.flush()?;
         }
 
+        // 自然播到片尾时，等待音频输出缓冲区剩余尾音播完（上限 2 秒，同时响应按键退出）
+        if reached_eof && self.running && self.pending_switch.is_none() && !self.osd_state.paused {
+            let drain_deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while pipeline.audio_buffered_secs() > 0.02
+                && std::time::Instant::now() < drain_deadline
+            {
+                if crossterm::event::poll(Duration::from_millis(20)).unwrap_or(false) {
+                    if let Ok(crossterm::event::Event::Key(key)) = crossterm::event::read() {
+                        if matches!(
+                            key.code,
+                            crossterm::event::KeyCode::Char('q')
+                                | crossterm::event::KeyCode::Char('Q')
+                        ) || (key.code == crossterm::event::KeyCode::Char('c')
+                            && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL))
+                        {
+                            self.running = false;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         Ok((final_pts, duration, reached_eof))
     }
 

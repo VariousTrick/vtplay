@@ -15,21 +15,21 @@
 ### 已实现
 - **多渲染后端与热切换（`m` 键）**：
   - **Kitty 图形协议**：支持启动时通过 `a=q` 探测 POSIX 共享内存传输（`t=s`），支持时通过 `/dev/shm` 传递原始 RGB24 帧以避开 Base64 编码与大量 PTY 文本写入；不支持时自动回退 Base64（`t=d` / `a=T`）。
-  - **Sixel 协议**：支持启动期 DA1（`\x1b[c`）能力探测，支持时以 216 色有序抖动 + RLE 编码输出像素图；不支持时自动跳过并在指定 `-m sixel` 时回退 `Sextant`。
-  - **24-bit TrueColor 六分块（`Sextant` 2×3）**：基于 Unicode 13.0 六分块与双色聚类，每字符格编码 6 个实心子像素（清晰度为半块的 3 倍），兼容无图形协议的现代终端。
+  - **Sixel 协议**：支持启动期 DA1（`\x1b[c`）能力探测，支持时以 216 色有序抖动 + RLE 编码输出像素图；不支持时快捷键轮切自动跳过，显式指定 `-m sixel` 时提示并回退 `HalfBlock`。
+  - **24-bit TrueColor 六分块（`Sextant` 2×3）**：基于 Unicode 13.0 六分块与按亮度阈值双色分组，每字符格编码 6 个实心子像素（子像素密度为半块的 3 倍，效果依赖终端自绘或 Unicode 13.0 字体）。
   - **24-bit TrueColor 半块（`▀`）**：每字符格上下 2 像素，兼容绝大多数终端、tmux 与远程 SSH。
   - **24-bit TrueColor 盲文点阵（`Braille` 2×4）**：结合 Bayer 有序抖动，单字符格编码 8 个子像素。
   - **ASCII 灰度字符**：基于亮度映射的基础字符模式。
 - **三线程解耦播放管线**：
   - 独立解复用、视频解码、音频按需解码线程（支持本地文件与 HTTP/HTTPS/RTSP/RTMP 直链，按需 HTTP Range 请求）。
-  - 缓存机制：视频侧在内存保留近期已读数据包（网络流总缓冲上限 500MB，视频后向缓存 150MB，音频压缩包回看缓存 30MB），在已缓存区间内跳转可直接定位关键帧。
+  - 缓存机制：视频侧在内存保留近期已读数据包（前向与回看缓存均可在 `config.toml` / `--cache-mb` 自由配置，默认网络流前向 `128MB`、本地 `24MB`；回看 `64MB`，本地限制在 `32MB` 内），在已缓存区间内跳转可直接定位关键帧。
 - **音频与变速**：
   - 基于 `cpal`（PulseAudio）输出，结合回调时间戳补偿硬件/蓝牙输出延迟；支持 WSOLA 变速不变调（`0.20x` ~ `4.00x`）。
 - **硬件与软件解码切换**：
   - 支持 `--hwdec <auto|vaapi|cuda|vulkan|no>`（默认 `auto` 自动探测本机硬件驱动，不支持或失败时自动回退 CPU 软解，也可按 `h` 键在播放中实时切换，并在 `o` 诊断面板显示当前 `H/W` / `S/W` 状态）。
 - **TUI 交互与辅助功能**：
   - 无参数启动进入基于 `ratatui` 的交互式 TUI 启动器（支持目录浏览与右栏待播队列增删、URL 输入、播放历史与断点续播、图形化设置）。
-  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、时间输入精确跳转（`g` 键）、7 种 3D LUT 色彩风格滤镜（`c` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位与外观（`~/.config/vtplay/config.toml`）。
+  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、时间输入精确跳转（`g` 键）、内置高反差黑白与可配置拧色滤镜 + `~/.config/vtplay/luts/*.cube` 外部 3D LUT 按需懒加载（`c` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位与外观（`~/.config/vtplay/config.toml`）。
   - RAII 终端守卫：正常退出、`Ctrl+C` 或 Panic 时自动恢复备用屏与光标状态。
 
 ### 当前限制（未实现）
@@ -38,18 +38,22 @@
 
 ---
 
-## 环境依赖与构建
+## 安装与构建
 
-### 系统依赖（Arch Linux 为例）
+### Arch Linux (AUR)
+
+```bash
+yay -S vtplay
+# 或
+paru -S vtplay
+```
+
+### 从源码编译（Arch Linux 为例）
 
 ```bash
 sudo pacman -S ffmpeg clang alsa-lib libpulse
-```
-
-### 编译与测试
-
-```bash
-cd /home/arch/Downloads/vscode/vtplay
+git clone https://github.com/VariousTrick/vtplay.git
+cd vtplay
 cargo test
 cargo build --release
 # 编译产物位于 target/release/vtplay

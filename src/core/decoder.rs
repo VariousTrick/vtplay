@@ -275,6 +275,22 @@ impl VideoDecoder {
         self.decoder.flush();
     }
 
+    /// 到达文件尾 (EOF) 时排空解码器内部重排缓冲（如 B 帧）并转换输出剩余尾帧，最后重置状态以备后续 Seek
+    pub fn drain_eof(&mut self, target_w: u32, target_h: u32) -> Result<Vec<RgbFrame>> {
+        let _ = self.decoder.send_eof();
+        let mut frames = Vec::new();
+        let mut decoded = VideoFrame::empty();
+
+        while self.decoder.receive_frame(&mut decoded).is_ok() {
+            if let Some(rgb_frame) = self.frame_to_rgb(&decoded, target_w, target_h)? {
+                frames.push(rgb_frame);
+            }
+        }
+
+        self.decoder.flush();
+        Ok(frames)
+    }
+
     /// 若当前帧为显存硬件帧则先回拷至系统内存，再统一交给 libswscale 缩放转 RGB24
     fn frame_to_rgb(
         &mut self,

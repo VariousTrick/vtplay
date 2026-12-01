@@ -43,7 +43,7 @@
 
 ## 三、 配置文件说明 (`~/.config/vtplay/config.toml`)
 
-可在启动器主菜单进入 **「⚙ 播放器设置与配置」** 直接图形化切换常用项并自动生成配置文件，也可手动编辑 `~/.config/vtplay/config.toml`：
+可直接在启动器主菜单进入 **「⚙ 播放器设置与配置」** 图形化切换常用项并自动生成配置文件，也可手动编辑 `~/.config/vtplay/config.toml`；将 `.cube` 3D LUT 调色文件放入 `~/.config/vtplay/luts/` 目录后，播放中按 `c` 键即可按需懒加载并轮切（或通过 `--lut <FILE>` 指定）：
 
 ```toml
 [general]
@@ -52,10 +52,12 @@ auto_next = true
 auto_scan_dir = true
 default_render_mode = "auto"   # auto / kitty / sixel / sextant / half-block / braille / ascii
 hwdec = "auto"                 # auto / vaapi / cuda / vulkan / no
-cache_mb = 128                 # 网络流前向缓冲上限 (16 ~ 1024 MB，本地文件自动精简为 24MB)
+cache_mb = 128                 # 网络流前向缓冲上限 (16 ~ 2048 MB，本地文件自动精简为 24MB)
 back_cache_mb = 64             # 视频回看缓存上限 (8 ~ 512 MB，本地文件自动限制在 32MB 内)
 default_volume = 1.00
 speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
+custom_hue_deg = 355.0         # 自定义拧色初始色相中心 (0.0 ~ 360.0 度)
+custom_hue_width = 24.0        # 自定义拧色保留色相半宽幅度 (5.0 ~ 90.0 度)
 
 [osd]
 font = ""                      # 自定义字体路径或字体名（留空走系统默认，例: "/path/to/font.ttf"）

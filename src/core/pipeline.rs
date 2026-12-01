@@ -188,6 +188,7 @@ impl PlaybackPipeline {
             let target_res = Arc::clone(&target_res);
             let audio_cmd_tx = audio_cmd_tx.clone();
             let decode_label_clone = Arc::clone(&decode_label);
+            let is_eof = Arc::clone(&is_eof);
 
             thread::Builder::new()
                 .name("vtplay-vdecode".into())
@@ -205,6 +206,7 @@ impl PlaybackPipeline {
                         earliest_cache_pts,
                         max_video_back_bytes,
                         running,
+                        is_eof,
                     );
                 })
                 .map_err(|e| VtplayError::VideoDecodeError(format!("派生视频解码线程失败: {e}")))?
@@ -276,6 +278,7 @@ impl PlaybackPipeline {
         let audio_time_base = demuxer.audio_time_base();
         let video_time_base = demuxer.video_time_base();
         let mut current_gen = 0u64;
+        let mut demux_sent_eof = false;
 
         while running.load(Ordering::Relaxed) {
             while let Ok(cmd) = cmd_rx.try_recv() {
@@ -283,6 +286,7 @@ impl PlaybackPipeline {
                     DemuxCmd::Seek(pts, generation) => {
                         let _ = demuxer.seek(pts);
                         is_eof.store(false, Ordering::SeqCst);
+                        demux_sent_eof = false;
                         current_gen = generation;
                         buffered_bytes.store(0, Ordering::Relaxed);
                         latest_demux_pts.store(pts.to_bits(), Ordering::Relaxed);
@@ -329,11 +333,17 @@ impl PlaybackPipeline {
                 None => {
                     if loop_playback {
                         let _ = demuxer.seek(0.0);
+                        demux_sent_eof = false;
                         continue;
                     }
 
-                    is_eof.store(true, Ordering::Relaxed);
-                    let _ = video_packet_tx.send((current_gen, None));
+                    // 仅向视频解码线程发送一次 EOF 信号，由视频解码线程排空尾帧后再置位 is_eof
+                    if !demux_sent_eof {
+                        if video_packet_tx.send((current_gen, None)).is_err() {
+                            break;
+                        }
+                        demux_sent_eof = true;
+                    }
                     thread::sleep(Duration::from_millis(15));
                 }
             }
@@ -510,7 +520,15 @@ impl PlaybackPipeline {
     pub fn is_eof(&self) -> bool {
         let (lock, _) = &*self.frame_queue;
         let q = lock.lock().unwrap();
-        self.is_eof.load(Ordering::Relaxed) && q.is_empty()
+        self.is_eof.load(Ordering::Acquire) && q.is_empty()
+    }
+
+    /// 返回当前音频输出缓冲区内尚未播完的剩余时长（秒）
+    pub fn audio_buffered_secs(&self) -> f64 {
+        self.audio_player
+            .as_ref()
+            .filter(|p| p.is_active())
+            .map_or(0.0, |p| p.buffered_duration())
     }
 }
 
