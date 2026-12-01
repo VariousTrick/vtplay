@@ -123,6 +123,10 @@ pub(crate) fn run_video_worker(
                                     sp.counted_in_buffered,
                                 ));
                             }
+                        } else if sp.counted_in_buffered {
+                            if let Some(pkt) = sp.packet {
+                                sub_buffered_bytes(&buffered_bytes, pkt.size());
+                            }
                         }
                     }
 
@@ -253,24 +257,14 @@ pub(crate) fn run_video_worker(
                         q.clear();
                         cvar.notify_all();
                     }
-                    if let Some(key_idx) = history_packets
-                        .iter()
-                        .rposition(|(p, is_key, _)| *is_key && *p <= current_pts + 0.05)
-                    {
-                        let mut replayed = VecDeque::new();
-                        for (_, _, pkt) in history_packets.drain(key_idx..) {
-                            history_bytes = history_bytes.saturating_sub(pkt.size());
-                            replayed.push_back(StagedPacket {
-                                epoch: current_demux_epoch,
-                                packet: Some(pkt),
-                                counted_in_buffered: false,
-                            });
-                        }
-                        while let Some(item) = staging_packets.pop_front() {
-                            replayed.push_back(item);
-                        }
-                        staging_packets = replayed;
-                    }
+                    replay_history_to_staging(
+                        &mut history_packets,
+                        &mut history_bytes,
+                        &mut staging_packets,
+                        current_demux_epoch,
+                        current_pts,
+                        &earliest_cache_pts,
+                    );
                     fast_forward_target = Some(current_pts);
                     need_audio_snap = true;
                 }
@@ -406,6 +400,37 @@ pub(crate) fn run_video_worker(
     }
 }
 
+fn replay_history_to_staging(
+    history_packets: &mut VecDeque<(f64, bool, Packet)>,
+    history_bytes: &mut usize,
+    staging_packets: &mut VecDeque<StagedPacket>,
+    current_demux_epoch: u64,
+    current_pts: f64,
+    earliest_cache_pts: &AtomicU64,
+) {
+    let Some(key_idx) = history_packets
+        .iter()
+        .rposition(|(p, is_key, _)| *is_key && *p <= current_pts + 0.05)
+    else {
+        return;
+    };
+
+    let mut replayed = VecDeque::new();
+    for (_, _, pkt) in history_packets.drain(key_idx..) {
+        *history_bytes = history_bytes.saturating_sub(pkt.size());
+        replayed.push_back(StagedPacket {
+            epoch: current_demux_epoch,
+            packet: Some(pkt),
+            counted_in_buffered: false,
+        });
+    }
+    while let Some(item) = staging_packets.pop_front() {
+        replayed.push_back(item);
+    }
+    *staging_packets = replayed;
+    update_earliest_key_pts(history_packets, earliest_cache_pts);
+}
+
 fn sub_buffered_bytes(buffered_bytes: &AtomicUsize, sz: usize) {
     let _ = buffered_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
         Some(b.saturating_sub(sz))
@@ -428,6 +453,44 @@ fn update_earliest_key_pts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_replay_history_to_staging_drains_updates_earliest_key_and_marks_uncounted() {
+        let mut history = VecDeque::new();
+        history.push_back((1.0, true, Packet::new(100)));
+        history.push_back((2.0, false, Packet::new(50)));
+        history.push_back((5.0, true, Packet::new(200)));
+        history.push_back((6.0, false, Packet::new(80)));
+        let mut history_bytes = 430usize;
+
+        let mut staging = VecDeque::new();
+        staging.push_back(StagedPacket {
+            epoch: 3,
+            packet: Some(Packet::new(60)),
+            counted_in_buffered: true,
+        });
+
+        let earliest = AtomicU64::new(f64::INFINITY.to_bits());
+        replay_history_to_staging(
+            &mut history,
+            &mut history_bytes,
+            &mut staging,
+            3,
+            6.2,
+            &earliest,
+        );
+
+        // 从 5.0s 关键帧起移出 2 个包，history 剩 [1.0s(key), 2.0s]，earliest 更新为 1.0s
+        assert_eq!(history.len(), 2);
+        assert_eq!(history_bytes, 150);
+        assert_eq!(f64::from_bits(earliest.load(Ordering::Relaxed)), 1.0);
+
+        // staging 变为 [5.0s(false), 6.0s(false), 原60B包(true)]
+        assert_eq!(staging.len(), 3);
+        assert!(!staging[0].counted_in_buffered);
+        assert!(!staging[1].counted_in_buffered);
+        assert!(staging[2].counted_in_buffered);
+    }
 
     #[test]
     fn test_staged_packet_replay_does_not_double_subtract_buffered_bytes() {
