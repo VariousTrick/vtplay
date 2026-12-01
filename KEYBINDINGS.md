@@ -67,6 +67,7 @@ default_rotation = 0           # 默认画面顺时针旋转角度 (0 / 90 / 180
 default_flip_h = false         # 默认是否水平镜像
 default_flip_v = false         # 默认是否垂直翻转
 reset_transform_on_next = true # 切集时是否自动重置方向为默认（false 则跨集保持）
+max_fps = 0                    # 渲染最大帧率上限 (0 不限制，10 ~ 120 可为低配/SSH 降耗)
 
 [osd]
 font = ""                      # 自定义字体路径或字体名（留空走系统默认，例: "/path/to/font.ttf"）

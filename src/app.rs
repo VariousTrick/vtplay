@@ -173,12 +173,20 @@ impl App {
         // 激活终端接管保护（整个多集播放会话期间仅接管一次，切换视频不闪屏）
         let _guard = TerminalGuard::new()?;
         let mut out_writer = BufWriter::with_capacity(8 * 1024 * 1024, stdout());
-        let _ = self.render_engine.probe_kitty_shm(&mut out_writer);
-        self.osd_state.kitty_shm = self.render_engine.is_kitty_shm_enabled();
-        let sixel_ok = self.render_engine.probe_sixel(&mut out_writer);
-        if self.render_engine.current_mode() == RenderMode::Kitty && !RenderEngine::supports_kitty()
-        {
-            if sixel_ok {
+        // 按需探测启动协议，指定字符模式时不执行任何图形探测，保证秒开
+        if self.auto_mode {
+            if RenderEngine::supports_kitty() {
+                let _ = self.render_engine.probe_kitty_shm(&mut out_writer);
+                self.osd_state.kitty_shm = self.render_engine.is_kitty_shm_enabled();
+            } else if self.render_engine.probe_sixel(&mut out_writer) {
+                self.render_engine.set_mode(RenderMode::Sixel);
+                self.osd_state.mode = RenderMode::Sixel;
+            }
+        } else if self.render_engine.current_mode() == RenderMode::Kitty {
+            if RenderEngine::supports_kitty() {
+                let _ = self.render_engine.probe_kitty_shm(&mut out_writer);
+                self.osd_state.kitty_shm = self.render_engine.is_kitty_shm_enabled();
+            } else if self.render_engine.probe_sixel(&mut out_writer) {
                 self.render_engine.set_mode(RenderMode::Sixel);
                 self.osd_state.mode = RenderMode::Sixel;
                 self.osd_state
@@ -189,14 +197,13 @@ impl App {
                 self.osd_state
                     .trigger_notice("当前终端不支持 Kitty 协议，已自动回退为 HalfBlock 半块");
             }
-        } else if self.render_engine.current_mode() == RenderMode::Sixel && !sixel_ok {
+        } else if self.render_engine.current_mode() == RenderMode::Sixel
+            && !self.render_engine.probe_sixel(&mut out_writer)
+        {
             self.render_engine.set_mode(RenderMode::HalfBlock);
             self.osd_state.mode = RenderMode::HalfBlock;
             self.osd_state
                 .trigger_notice("当前终端不支持 Sixel，已自动回退为 HalfBlock 半块");
-        } else if self.auto_mode && !RenderEngine::supports_kitty() && sixel_ok {
-            self.render_engine.set_mode(RenderMode::Sixel);
-            self.osd_state.mode = RenderMode::Sixel;
         }
         let mut last_result = (0.0, 0.0);
 
@@ -363,6 +370,13 @@ impl App {
         let mut last_diag_rows = diag_rows;
         let mut last_raw_frame: Option<RgbFrame> = None;
         let mut last_paused_osd_draw = Instant::now() - Duration::from_secs(1);
+        let eff_max_fps = self.config.effective_max_fps(self.settings.max_fps);
+        let min_frame_interval = if eff_max_fps > 0 {
+            Some(Duration::from_secs_f64(1.0 / eff_max_fps as f64))
+        } else {
+            None
+        };
+        let mut last_render_at: Option<Instant> = None;
         self.needs_paused_redraw = false;
         let mut final_pts = start_opt.unwrap_or(0.0);
         let mut reached_eof = false;
@@ -674,6 +688,13 @@ impl App {
             if self.pending_seek_snap {
                 continue;
             }
+
+            if let Some(interval) = min_frame_interval {
+                if last_render_at.is_some_and(|t| t.elapsed() < interval) {
+                    continue;
+                }
+            }
+            last_render_at = Some(Instant::now());
 
             self.clock.record_rendered_frame();
 
@@ -1242,7 +1263,8 @@ impl App {
                     self.osd_state.trigger_notice(notice);
                 }
                 PlayerAction::CycleRenderMode => {
-                    let new_mode = self.render_engine.cycle_mode();
+                    let new_mode = self.render_engine.cycle_mode(writer);
+                    self.osd_state.kitty_shm = self.render_engine.is_kitty_shm_enabled();
                     self.osd_state.mode = new_mode;
                     mode_changed = true;
                     self.needs_paused_redraw = true;

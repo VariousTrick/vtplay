@@ -154,6 +154,10 @@ pub struct Config {
     #[arg(long = "cache-mb", value_name = "MB")]
     pub cache_mb: Option<usize>,
 
+    /// 渲染输出最大帧率上限 (0 表示不限制，随片源帧率；建议低配或 SSH 可设为 24 / 30)
+    #[arg(long = "max-fps", value_name = "FPS")]
+    pub max_fps: Option<u32>,
+
     /// 内部字段：从 config.toml 同步的默认网络前向缓存（MB）与回看缓存（MB）
     #[arg(skip)]
     pub default_net_cache_mb: Option<usize>,
@@ -188,6 +192,11 @@ impl Config {
 
     pub fn effective_volume(&self, default: f32) -> f32 {
         self.volume.unwrap_or(default).clamp(0.0, 2.0)
+    }
+
+    pub fn effective_max_fps(&self, default: u32) -> u32 {
+        let fps = self.max_fps.unwrap_or(default);
+        if fps == 0 { 0 } else { fps.clamp(10, 120) }
     }
 
     pub fn effective_transform(

@@ -275,6 +275,8 @@ pub struct AppSettings {
     pub default_flip_v: bool,
     /// 切换下一集时是否自动重置画面旋转/镜像为默认方向
     pub reset_transform_on_next: bool,
+    /// 渲染输出最大帧率上限 (0 表示不限制；10 ~ 120 可为低配机/SSH 降耗)
+    pub max_fps: u32,
     /// OSD 像素字体路径或字体名（留空则使用系统默认，不扫描 mpv 目录）
     pub osd_font: String,
     /// OSD 像素字体大小（仅 Kitty 模式生效，默认 28.0）
@@ -314,6 +316,7 @@ impl Default for AppSettings {
             default_flip_h: false,
             default_flip_v: false,
             reset_transform_on_next: true,
+            max_fps: 0,
             osd_font: String::new(),
             osd_font_size: 28.0,
             osd_position: OsdPosition::TopLeft,
@@ -395,9 +398,10 @@ impl AppSettings {
         out.push_str(&format!("default_flip_h = {}\n", self.default_flip_h));
         out.push_str(&format!("default_flip_v = {}\n", self.default_flip_v));
         out.push_str(&format!(
-            "reset_transform_on_next = {}\n\n",
+            "reset_transform_on_next = {}\n",
             self.reset_transform_on_next
         ));
+        out.push_str(&format!("max_fps = {}\n\n", self.max_fps));
 
         out.push_str("[osd]\n");
         out.push_str(&format!("font = \"{}\"\n", self.osd_font));
@@ -555,6 +559,11 @@ impl AppSettings {
                     "reset_transform_on_next" => {
                         if let Some(b) = parse_bool_val(val) {
                             settings.reset_transform_on_next = b;
+                        }
+                    }
+                    "max_fps" => {
+                        if let Ok(v) = val.parse::<u32>() {
+                            settings.max_fps = if v == 0 { 0 } else { v.clamp(10, 120) };
                         }
                     }
                     "osd_font_size" => {

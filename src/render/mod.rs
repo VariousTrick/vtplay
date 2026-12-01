@@ -45,6 +45,8 @@ pub struct RenderEngine {
     filter: ColorFilter,
     transform: VideoTransform,
     transform_scratch: Vec<u8>,
+    kitty_shm_probed: bool,
+    sixel_probed: bool,
 }
 
 impl RenderEngine {
@@ -71,6 +73,8 @@ impl RenderEngine {
             filter: ColorFilter::with_hue_config(filter_preset, custom_hue_deg, custom_hue_width),
             transform: VideoTransform::default(),
             transform_scratch: Vec::new(),
+            kitty_shm_probed: false,
+            sixel_probed: false,
         }
     }
 
@@ -100,9 +104,13 @@ impl RenderEngine {
         RenderMode::HalfBlock
     }
 
-    /// 智能轮换下一渲染模式（自动跳过当前终端不支持的 Kitty / Sixel 协议）
-    pub fn cycle_mode(&mut self) -> RenderMode {
-        let next_after_kitty = || {
+    /// 智能轮换下一渲染模式（按需懒探测尚未测过的 Kitty / Sixel 协议，不支持则自动跳过）
+    pub fn cycle_mode<W: Write>(&mut self, writer: &mut W) -> RenderMode {
+        let cur = self.current_mode;
+        let mut next_after_kitty = || {
+            if !self.sixel_probed {
+                self.probe_sixel(writer);
+            }
             if self.sixel.is_supported() {
                 RenderMode::Sixel
             } else {
@@ -110,7 +118,7 @@ impl RenderEngine {
             }
         };
 
-        self.current_mode = match self.current_mode {
+        self.current_mode = match cur {
             RenderMode::Kitty => next_after_kitty(),
             RenderMode::Sixel => RenderMode::Sextant,
             RenderMode::Sextant => RenderMode::HalfBlock,
@@ -132,12 +140,20 @@ impl RenderEngine {
             }
         };
 
+        if self.current_mode == RenderMode::Kitty && !self.kitty_shm_probed {
+            self.probe_kitty_shm(writer);
+        }
+
         self.current_mode
     }
 
-    /// 探测 Sixel 协议支持情况 (DA1 属性 4)
+    /// 按需探测 Sixel 协议支持情况 (DA1 属性 4)，结果缓存避免重复探测
     pub fn probe_sixel<W: Write>(&mut self, writer: &mut W) -> bool {
-        self.sixel.probe_sixel_support(writer)
+        if !self.sixel_probed {
+            self.sixel.probe_sixel_support(writer);
+            self.sixel_probed = true;
+        }
+        self.sixel.is_supported()
     }
 
     #[allow(dead_code)]
@@ -154,9 +170,13 @@ impl RenderEngine {
         self.current_mode
     }
 
-    /// 探测 Kitty POSIX 共享内存 (t=s) 支持情况
+    /// 按需探测 Kitty POSIX 共享内存 (t=s) 支持情况，结果缓存避免重复探测
     pub fn probe_kitty_shm<W: Write>(&mut self, writer: &mut W) -> bool {
-        self.kitty.probe_shm_support(writer)
+        if !self.kitty_shm_probed {
+            self.kitty.probe_shm_support(writer);
+            self.kitty_shm_probed = true;
+        }
+        self.kitty.is_shm_enabled()
     }
 
     /// 查询 Kitty 渲染器当前是否启用了共享内存传输 (t=s)
