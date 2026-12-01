@@ -326,22 +326,25 @@ impl App {
         let mut last_term_w = term_w;
         let mut last_sidebar_w = self.playlist.sidebar_width(term_w);
         let avail_w = term_w.saturating_sub(last_sidebar_w).max(20);
+        let diag_rows = self.non_kitty_diag_rows();
         let video_term_h = match self.render_engine.current_mode() {
             RenderMode::Kitty => term_h,
-            _ => term_h.saturating_sub(1).max(1),
+            _ => term_h.saturating_sub(1 + diag_rows).max(1),
         };
-        let (initial_layout, init_w, init_h) = self.calculate_contain_layout(
+        let (mut initial_layout, init_w, init_h) = self.calculate_contain_layout(
             pipeline.source_width(),
             pipeline.source_height(),
             avail_w,
             video_term_h,
         );
+        initial_layout.pad_y += diag_rows;
         pipeline.set_target_resolution(init_w, init_h);
 
         let mut last_layout = initial_layout;
         let mut last_target_w = init_w;
         let mut last_target_h = init_h;
         let mut last_transform = self.render_engine.transform();
+        let mut last_diag_rows = diag_rows;
         let mut last_raw_frame: Option<RgbFrame> = None;
         self.needs_paused_redraw = false;
         let mut final_pts = start_opt.unwrap_or(0.0);
@@ -360,18 +363,21 @@ impl App {
                 let (cur_term_w, cur_term_h) = terminal::size()?;
                 let sidebar_w = self.playlist.sidebar_width(cur_term_w);
                 let avail_w = cur_term_w.saturating_sub(sidebar_w).max(20);
+                let diag_rows = self.non_kitty_diag_rows();
                 let cur_video_h = match self.render_engine.current_mode() {
                     RenderMode::Kitty => cur_term_h,
-                    _ => cur_term_h.saturating_sub(1).max(1),
+                    _ => cur_term_h.saturating_sub(1 + diag_rows).max(1),
                 };
                 let transform_changed = self.render_engine.transform() != last_transform;
                 if mode_changed
                     || transform_changed
+                    || diag_rows != last_diag_rows
                     || cur_term_w != last_term_w
                     || sidebar_w != last_sidebar_w
                     || cur_video_h != last_layout.term_h
                 {
                     if transform_changed
+                        || diag_rows != last_diag_rows
                         || sidebar_w != last_sidebar_w
                         || cur_term_w != last_term_w
                         || cur_video_h != last_layout.term_h
@@ -380,14 +386,16 @@ impl App {
                         self.osd_state.invalidate_kitty_layers();
                     }
                     last_transform = self.render_engine.transform();
+                    last_diag_rows = diag_rows;
                     last_term_w = cur_term_w;
                     last_sidebar_w = sidebar_w;
-                    let (nl, ntw, nth) = self.calculate_contain_layout(
+                    let (mut nl, ntw, nth) = self.calculate_contain_layout(
                         pipeline.source_width(),
                         pipeline.source_height(),
                         avail_w,
                         cur_video_h,
                     );
+                    nl.pad_y += diag_rows;
                     last_layout = nl;
                     last_target_w = ntw;
                     last_target_h = nth;
@@ -460,18 +468,21 @@ impl App {
             let (cur_term_w, cur_term_h) = terminal::size()?;
             let sidebar_w = self.playlist.sidebar_width(cur_term_w);
             let avail_w = cur_term_w.saturating_sub(sidebar_w).max(20);
+            let diag_rows = self.non_kitty_diag_rows();
             let cur_video_h = match self.render_engine.current_mode() {
                 RenderMode::Kitty => cur_term_h,
-                _ => cur_term_h.saturating_sub(1).max(1),
+                _ => cur_term_h.saturating_sub(1 + diag_rows).max(1),
             };
             let transform_changed = self.render_engine.transform() != last_transform;
             if mode_changed
                 || transform_changed
+                || diag_rows != last_diag_rows
                 || cur_term_w != last_term_w
                 || sidebar_w != last_sidebar_w
                 || cur_video_h != last_layout.term_h
             {
                 if transform_changed
+                    || diag_rows != last_diag_rows
                     || sidebar_w != last_sidebar_w
                     || cur_term_w != last_term_w
                     || cur_video_h != last_layout.term_h
@@ -480,14 +491,16 @@ impl App {
                     self.osd_state.invalidate_kitty_layers();
                 }
                 last_transform = self.render_engine.transform();
+                last_diag_rows = diag_rows;
                 last_term_w = cur_term_w;
                 last_sidebar_w = sidebar_w;
-                let (new_layout, new_target_w, new_target_h) = self.calculate_contain_layout(
+                let (mut new_layout, new_target_w, new_target_h) = self.calculate_contain_layout(
                     pipeline.source_width(),
                     pipeline.source_height(),
                     avail_w,
                     cur_video_h,
                 );
+                new_layout.pad_y += diag_rows;
                 last_layout = new_layout;
                 last_target_w = new_target_w;
                 last_target_h = new_target_h;
@@ -691,6 +704,14 @@ impl App {
         }
 
         Ok((final_pts, duration, reached_eof))
+    }
+
+    fn non_kitty_diag_rows(&self) -> u16 {
+        if self.osd_state.show_stats && self.render_engine.current_mode() != RenderMode::Kitty {
+            OsdState::NON_KITTY_DIAG_ROWS
+        } else {
+            0
+        }
     }
 
     /// 严格遵循物理字符几何与 Contain 算法计算等比居中尺寸（自适应保留黑边，100% 杜绝裁切失真）
@@ -990,9 +1011,9 @@ impl App {
                 ));
             }
             if count == 1 {
-                self.osd_state.trigger_notice("📋 已拖入播放队列 (+1)");
+                self.osd_state.trigger_notice("[LIST] 已拖入播放队列 (+1)");
             } else {
-                self.osd_state.trigger_notice("📋 已批量拖入播放队列");
+                self.osd_state.trigger_notice("[LIST] 已批量拖入播放队列");
             }
         }
 
@@ -1025,9 +1046,9 @@ impl App {
                     let vis = self.playlist.toggle_visible();
                     self.needs_paused_redraw = true;
                     self.osd_state.trigger_notice(if vis {
-                        "📋 播放列表已打开"
+                        "[LIST] 播放列表已打开"
                     } else {
-                        "📋 播放列表已关闭"
+                        "[LIST] 播放列表已关闭"
                     });
                 }
                 PlayerAction::PlaylistUp => {
@@ -1073,9 +1094,9 @@ impl App {
                     let added = FavoritesManager::toggle(&target_url, target_title.as_deref());
                     self.playlist.refresh_caches();
                     self.osd_state.trigger_notice(if added {
-                        "★ 已加入收藏夹"
+                        "* 已加入收藏夹"
                     } else {
-                        "☆ 已移出收藏夹"
+                        "- 已移出收藏夹"
                     });
                 }
                 PlayerAction::ToggleAutoNext => {
@@ -1083,10 +1104,10 @@ impl App {
                     self.settings.auto_next = self.settings.loop_mode != LoopMode::StopAtEnd;
                     let _ = self.settings.save();
                     let msg = match self.settings.loop_mode {
-                        LoopMode::StopAtEnd => "⏹ 列表模式: 播完停止",
-                        LoopMode::Sequential => "▶ 列表模式: 顺序连播",
-                        LoopMode::LoopPlaylist => "🔁 列表模式: 列表循环",
-                        LoopMode::LoopSingle => "🔂 列表模式: 单曲循环",
+                        LoopMode::StopAtEnd => "[STOP] 列表模式: 播完停止",
+                        LoopMode::Sequential => "[SEQ] 列表模式: 顺序连播",
+                        LoopMode::LoopPlaylist => "[LOOP] 列表模式: 列表循环",
+                        LoopMode::LoopSingle => "[1] 列表模式: 单曲循环",
                     };
                     self.osd_state.trigger_notice(msg);
                 }
@@ -1201,7 +1222,7 @@ impl App {
                         Some(tf.label())
                     };
                     self.osd_state
-                        .trigger_notice(format!("🔄 方向: {}", tf.label()));
+                        .trigger_notice(format!("[ROT] 方向: {}", tf.label()));
                 }
                 PlayerAction::ToggleFlipH => {
                     let tf = self.render_engine.toggle_flip_h();
@@ -1212,7 +1233,7 @@ impl App {
                         Some(tf.label())
                     };
                     self.osd_state
-                        .trigger_notice(format!("⇄ 方向: {}", tf.label()));
+                        .trigger_notice(format!("[FLIP-H] 方向: {}", tf.label()));
                 }
                 PlayerAction::ToggleFlipV => {
                     let tf = self.render_engine.toggle_flip_v();
@@ -1223,7 +1244,7 @@ impl App {
                         Some(tf.label())
                     };
                     self.osd_state
-                        .trigger_notice(format!("⇅ 方向: {}", tf.label()));
+                        .trigger_notice(format!("[FLIP-V] 方向: {}", tf.label()));
                 }
                 PlayerAction::ToggleOsd => {
                     self.osd_state.toggle_stats();
@@ -1261,7 +1282,7 @@ impl App {
                     self.osd_state.ab_loop = (None, None);
                     self.needs_paused_redraw = true;
                     self.osd_state
-                        .trigger_notice("🔄 已重置: 1.0x 原速 / 原画 / 默认方向 / 无循环");
+                        .trigger_notice("[RESET] 已重置: 1.0x 原速 / 原画 / 默认方向 / 无循环");
                 }
                 PlayerAction::GotoTime => {
                     self.osd_state.goto_input = Some(String::new());
@@ -1284,7 +1305,7 @@ impl App {
                                 self.osd_state.ab_loop = (Some(a), Some(cur));
                                 self.osd_state.trigger_ab_loop(Some(a), Some(cur));
                             } else {
-                                self.osd_state.trigger_notice("⚠ B 点时间需大于 A 点");
+                                self.osd_state.trigger_notice("[!] B 点时间需大于 A 点");
                             }
                         }
                         (Some(_), Some(_)) => {

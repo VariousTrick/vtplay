@@ -37,10 +37,6 @@ impl SextantRenderer {
         let stride = (frame.width as usize) * 3;
         let data = &frame.data;
 
-        for r in 1..start_row {
-            let _ = write!(self.scratch_buf, "\x1b[{r};1H\x1b[2K");
-        }
-
         for cy in 0..cell_h {
             let row = start_row + cy;
             let _ = write!(self.scratch_buf, "\x1b[{row};1H\x1b[2K\x1b[{row};{start_col}H");

@@ -36,12 +36,7 @@ impl HalfBlockRenderer {
         let cell_w = (layout.render_cols as usize).min(frame.width as usize);
         let cell_h = (layout.render_rows as usize).min((frame.height as usize) / 2);
 
-        // 1. 顶部留白空行清除（如果有）
-        for r in 1..start_row {
-            let _ = write!(self.scratch_buf, "\x1b[{r};1H\x1b[2K");
-        }
-
-        // 2. 主体半块渲染（绝对坐标行行跳转，绝不使用 \r\n，杜绝终端自动换行引发滚屏裁切）
+        // 1. 主体半块渲染（顶部留白由外层布局切换时的清屏保证，避免每帧擦除顶部 OSD 诊断区）
         self.encode_halfblocks(frame, cell_w, cell_h, start_row, start_col);
 
         // 3. 底部留白空行清除（如果有）

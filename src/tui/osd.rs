@@ -206,6 +206,9 @@ impl Default for OsdState {
 }
 
 impl OsdState {
+    /// 非 Kitty 模式下顶部诊断面板占用的固定行数（与下方视频区域零重叠）
+    pub const NON_KITTY_DIAG_ROWS: u16 = 6;
+
     pub fn new(mode: RenderMode, volume: f32, muted: bool) -> Self {
         Self {
             mode,
@@ -486,15 +489,20 @@ impl OsdState {
                 }
                 self.toast_visible = true;
                 let pill = self.format_toast_pill(toast_kind);
-                let vis = visible_len(&pill);
-                let col = match effective_pos {
-                    OsdPosition::TopLeft => 2,
-                    OsdPosition::TopRight => term_w.saturating_sub(vis as u16 + 1).max(1),
-                };
-                if !self.show_stats {
-                    let _ = write!(out, "{C_RESET}\x1b[2;1H\x1b[2K");
+                if self.mode != RenderMode::Kitty {
+                    // 非 Kitty 模式：直接借用底部预留行 (term_h) 显示瞬态气泡，零遮挡视频且不被 Sixel 覆盖
+                    let _ = write!(out, "{C_RESET}\x1b[{term_h};1H\x1b[2K {pill}");
+                } else {
+                    let vis = visible_len(&pill);
+                    let col = match effective_pos {
+                        OsdPosition::TopLeft => 2,
+                        OsdPosition::TopRight => term_w.saturating_sub(vis as u16 + 1).max(1),
+                    };
+                    if !self.show_stats {
+                        let _ = write!(out, "{C_RESET}\x1b[2;1H\x1b[2K");
+                    }
+                    let _ = write!(out, "{C_RESET}\x1b[2;{col}H{pill}");
                 }
-                let _ = write!(out, "{C_RESET}\x1b[2;{col}H{pill}");
             }
         } else {
             if self.toast_kitty_active {
@@ -503,7 +511,11 @@ impl OsdState {
                 self.last_toast_key.clear();
             }
             if self.toast_visible {
-                if !self.show_stats {
+                if self.mode != RenderMode::Kitty {
+                    if !self.show_bottom_bar && !self.paused {
+                        let _ = write!(out, "{C_RESET}\x1b[{term_h};1H\x1b[2K");
+                    }
+                } else if !self.show_stats {
                     let _ = write!(out, "{C_RESET}\x1b[2;1H\x1b[2K");
                 }
                 self.toast_visible = false;
@@ -543,9 +555,9 @@ impl OsdState {
 
         let vol_pct = (self.volume * 100.0).round() as u32;
         let vol_str = if self.muted {
-            format!("{C_RED}🔇 Muted{C_RESET}")
+            format!("{C_RED}MUTED{C_RESET}")
         } else {
-            format!("{c_vol}🔊 {vol_pct}%{C_RESET}")
+            format!("{c_vol}VOL {vol_pct}%{C_RESET}")
         };
 
         let filter_str = self
@@ -636,15 +648,19 @@ impl OsdState {
             ),
         ];
 
-        let max_w = (term_w as usize).saturating_sub(4);
+        let max_w = (term_w as usize).saturating_sub(2).max(1);
+        let start_row = if self.mode == RenderMode::Kitty { 2 } else { 1 };
         let mut rendered = 0u16;
         for (idx, line) in lines.iter().enumerate() {
-            let row = 2 + idx as u16;
+            let row = start_row + idx as u16;
             if row >= term_h {
                 break;
             }
-            let clipped: String = line.chars().take(max_w).collect();
-            let _ = write!(out, "\x1b[{row};1H\x1b[2K\x1b[{row};2H{C_TEXT_MAIN}{clipped}{C_RESET}");
+            let padded = pad_to_width(&format!(" {line}"), max_w);
+            let _ = write!(
+                out,
+                "\x1b[{row};1H{C_BAR_BG}{C_TEXT_MAIN}{padded}{C_RESET}"
+            );
             rendered += 1;
         }
         rendered
@@ -698,7 +714,7 @@ impl OsdState {
 
         let (left, left_visible_len, rail_color) = if self.paused {
             (
-                format!(" {c_pause}⏸ PAUSED{C_RESET}  {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot}{C_RESET}  "),
+                format!(" {c_pause}|| PAUSED{C_RESET}  {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot}{C_RESET}  "),
                 10 + 2 + cur.len() + 1 + tot.len() + 2,
                 c_pause.as_str(),
             )
@@ -738,7 +754,7 @@ impl OsdState {
         let text = match kind {
             OsdPopupKind::Seek { delta_secs } => {
                 let cur = format_duration(self.current_secs);
-                let sign = if delta_secs >= 0 { "▶▶ +" } else { "◀◀ " };
+                let sign = if delta_secs >= 0 { ">> +" } else { "<< " };
                 if self.osd_seek_percent && self.total_secs > 0.0 {
                     let pct = ((self.current_secs / self.total_secs) * 100.0).clamp(0.0, 100.0).round() as u32;
                     format!("{sign}{delta_secs}s  {cur} ({pct}%)")
@@ -760,7 +776,7 @@ impl OsdState {
                     format!("Vol {pct}%")
                 }
             }
-            OsdPopupKind::Resume => "▶ PLAYING".to_string(),
+            OsdPopupKind::Resume => "> PLAYING".to_string(),
             OsdPopupKind::Mode(mode) => {
                 let desc = match mode {
                     RenderMode::Kitty => "Kitty GPU",
@@ -808,7 +824,7 @@ impl OsdState {
 
         let _ = write!(
             out,
-            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} ⌨  vtplay 快捷键速查 (由 config.toml 动态生成) {C_RESET}"
+            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} [KEYS] vtplay 快捷键速查 (由 config.toml 动态生成) {C_RESET}"
         );
         let _ = write!(
             out,
@@ -847,12 +863,12 @@ impl OsdState {
 
         let _ = write!(
             out,
-            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} 🎨 色彩滤镜 / 外部 .cube LUT 列表 ({} 项) {C_RESET}",
+            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} [LUT] 色彩滤镜 / 外部 .cube 列表 ({} 项) {C_RESET}",
             items.len()
         );
         let _ = write!(
             out,
-            "\x1b[3;{start_col}H{C_TEXT_MUTED} ↑/↓(j/k) 选择  Enter 应用  Esc/C 关闭{C_RESET}"
+            "\x1b[3;{start_col}H{C_TEXT_MUTED} Up/Down(j/k) 选择  Enter 应用  Esc/C 关闭{C_RESET}"
         );
 
         let total = items.len();
@@ -870,8 +886,8 @@ impl OsdState {
             let item = &items[idx];
             let is_cursor = idx == cursor_idx;
             let is_active = idx == active_idx;
-            let prefix = if is_cursor { "▶" } else { " " };
-            let mark = if is_active { "✓" } else { " " };
+            let prefix = if is_cursor { ">" } else { " " };
+            let mark = if is_active { "*" } else { " " };
             let bg = if is_cursor { C_BADGE_BG } else { C_BAR_BG };
             let fg = if is_active { C_GREEN } else if is_cursor { C_YELLOW } else { C_TEXT_MAIN };
             let line = format!("{prefix} {mark} {item}");
@@ -949,8 +965,7 @@ fn clear_kitty_id(out: &mut String, id: u32) {
 }
 
 fn clear_diag_lines(out: &mut String, count: u16) {
-    for i in 0..count {
-        let row = 2 + i;
+    for row in 1..=(count + 1) {
         let _ = write!(out, "{C_RESET}\x1b[{row};1H\x1b[2K");
     }
 }
@@ -1004,7 +1019,7 @@ mod tests {
         // 2. 快进触发
         state.trigger_seek(10);
         let seek_hud = state.render(100, 30).expect("Seek HUD should render");
-        assert!(seek_hud.contains("▶▶ +10s"));
+        assert!(seek_hud.contains(">> +10s"));
         assert!(seek_hud.contains("12:34"));
         assert!(state.is_visible);
 

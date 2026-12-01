@@ -327,9 +327,9 @@ impl PlaylistState {
             LoopMode::LoopSingle => format!("{C_YELLOW}单曲循环"),
         };
         let fav_badge = if is_cur_fav {
-            format!("{C_YELLOW}★已收藏")
+            format!("{C_YELLOW}*已收藏")
         } else {
-            format!("{C_TEXT_MUTED}☆收藏(f)")
+            format!("{C_TEXT_MUTED}-收藏(f)")
         };
         let _ = write!(
             out,
@@ -366,9 +366,9 @@ impl PlaylistState {
                 let (title, is_playing, extra) = self.row_display_info(item_idx, current_url);
                 let row_bg = if is_selected { C_BADGE_BG } else { "" };
                 let prefix = if is_playing {
-                    format!("{C_CYAN}▶")
+                    format!("{C_CYAN}>")
                 } else if is_selected {
-                    format!("{C_PURPLE}›")
+                    format!("{C_PURPLE}-")
                 } else {
                     " ".to_string()
                 };
@@ -409,7 +409,7 @@ impl PlaylistState {
         // 底部两行键位说明栏（term_h - 1, term_h）
         let r_help1 = (term_h as usize).saturating_sub(1);
         let r_help2 = term_h as usize;
-        let help1 = truncate_to_width(" Shift+↑↓/jk:选  Shift+←→/1-3:栏", inner_w);
+        let help1 = truncate_to_width(" Shift+Up/Dn/jk:选  Shift+L/R/1-3:栏", inner_w);
         let help2 = truncate_to_width(" Enter:播  Del:删  a:连播  f:藏  p:关", inner_w);
         let _ = write!(
             out,
@@ -459,7 +459,7 @@ impl PlaylistState {
             PlaylistTab::Favorites => {
                 let item = &self.favorites_cache[idx];
                 let playing = item.url_or_path == current_url;
-                (item.title.clone(), playing, format!(" ★"))
+                (item.title.clone(), playing, format!(" *"))
             }
         }
     }

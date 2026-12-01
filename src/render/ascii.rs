@@ -39,12 +39,7 @@ impl AsciiRenderer {
         let cell_w = (layout.render_cols as usize).min(frame.width as usize);
         let cell_h = (layout.render_rows as usize).min(frame.height as usize);
 
-        // 1. 顶部空行清除
-        for r in 1..start_row {
-            let _ = write!(self.scratch_buf, "\x1b[{r};1H\x1b[2K");
-        }
-
-        // 2. ASCII 主体渲染
+        // 1. ASCII 主体渲染（顶部留白由外层布局切换清屏保证，不擦除顶部 OSD 区）
         self.encode_ascii(frame, cell_w, cell_h, start_row, start_col);
 
         // 3. 底部空行清除
