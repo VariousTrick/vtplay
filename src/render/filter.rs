@@ -1,6 +1,6 @@
 // 实时 3D LUT（三线性插值）色彩风格滤镜引擎
 // 在切换风格时预计算 33x33x33（或加载外部 .cube 3D LUT）查找表，逐帧仅执行定点整数三线性插值，零色彩断层、零浮点开销
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
 use log::{debug, warn};
@@ -14,6 +14,14 @@ pub struct ExternalCubeLut {
     pub name: String,
     pub size: usize,
     pub lut: Vec<[u8; 3]>,
+}
+
+/// 延迟加载的外部 .cube LUT 目录索引条目（启动仅记录路径，切到时再按需解析）
+#[derive(Debug, Clone)]
+pub struct ExternalLutEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub cached: Option<ExternalCubeLut>,
 }
 
 /// 支持的实时画面色彩风格预设（其余风格通过 ~/.config/vtplay/luts/*.cube 扩展）
@@ -55,7 +63,7 @@ pub struct ColorFilter {
     custom_hue_width: f32,
     lut_size: usize,
     lut: Vec<[u8; 3]>,
-    external_luts: Vec<ExternalCubeLut>,
+    external_luts: Vec<ExternalLutEntry>,
     active_external: Option<usize>,
 }
 
@@ -117,32 +125,62 @@ impl ColorFilter {
         let ext = load_cube_file(path)?;
         let label = format!("LUT · {}", ext.name);
         if let Some(pos) = self.external_luts.iter().position(|l| l.name == ext.name) {
-            self.external_luts[pos] = ext;
-            self.activate_external(pos);
+            self.external_luts[pos].path = path.to_path_buf();
+            self.external_luts[pos].cached = Some(ext);
+            let _ = self.activate_external(pos);
         } else {
-            self.external_luts.push(ext);
+            self.external_luts.push(ExternalLutEntry {
+                name: ext.name.clone(),
+                path: path.to_path_buf(),
+                cached: Some(ext),
+            });
             let pos = self.external_luts.len() - 1;
-            self.activate_external(pos);
+            let _ = self.activate_external(pos);
         }
         Ok(label)
     }
 
-    fn activate_external(&mut self, idx: usize) {
-        if let Some(ext) = self.external_luts.get(idx) {
+    fn activate_external(&mut self, idx: usize) -> Result<(), String> {
+        let entry = self
+            .external_luts
+            .get_mut(idx)
+            .ok_or_else(|| "LUT 索引越界".to_string())?;
+        if entry.cached.is_none() {
+            let loaded = load_cube_file(&entry.path)?;
+            debug!("按需懒加载外部 3D LUT: {} ({}³)", loaded.name, loaded.size);
+            entry.cached = Some(loaded);
+        }
+        if let Some(ref ext) = entry.cached {
             self.active_external = Some(idx);
             self.lut_size = ext.size;
             self.lut = ext.lut.clone();
         }
+        Ok(())
     }
 
-    /// 循环切换内置预设与 ~/.config/vtplay/luts/ 下的外部 .cube LUT
+    fn try_activate_next_external(&mut self, start_idx: usize) -> Option<(String, Option<u16>, bool)> {
+        while start_idx < self.external_luts.len() {
+            match self.activate_external(start_idx) {
+                Ok(()) => {
+                    let label = self.active_label().unwrap_or_default();
+                    return Some((label, None, false));
+                }
+                Err(err) => {
+                    let bad_path = self.external_luts[start_idx].path.display().to_string();
+                    warn!("跳过无效 .cube 文件 {}: {}", bad_path, err);
+                    self.external_luts.remove(start_idx);
+                }
+            }
+        }
+        None
+    }
+
+    /// 循环切换内置预设与 ~/.config/vtplay/luts/ 下的外部 .cube LUT（按需懒加载）
     /// 返回: (显示名称, 可选自定义色相角度, 是否为原画)
     pub fn cycle_preset(&mut self) -> (String, Option<u16>, bool) {
         if let Some(idx) = self.active_external {
-            if idx + 1 < self.external_luts.len() {
-                self.activate_external(idx + 1);
-                let label = self.active_label().unwrap_or_default();
-                return (label, None, false);
+            if let Some(res) = self.try_activate_next_external(idx + 1) {
+                return res;
             }
             self.active_external = None;
             self.preset = ColorFilterPreset::Original;
@@ -155,9 +193,9 @@ impl ColorFilter {
         }
 
         if self.preset == ColorFilterPreset::CustomHue && !self.external_luts.is_empty() {
-            self.activate_external(0);
-            let label = self.active_label().unwrap_or_default();
-            return (label, None, false);
+            if let Some(res) = self.try_activate_next_external(0) {
+                return res;
+            }
         }
 
         self.preset = self.preset.next();
@@ -391,9 +429,23 @@ fn eval_selective_hue(
     (lerp(bg_r, fg_r, w), lerp(bg_g, fg_g, w), lerp(bg_b, fg_b, w))
 }
 
+fn parse_vec3(rest: &str) -> Result<[f32; 3], String> {
+    let mut parts = rest.split_whitespace();
+    let (Some(a), Some(b), Some(c)) = (parts.next(), parts.next(), parts.next()) else {
+        return Err(format!("无效的三元向量: {}", rest.trim()));
+    };
+    Ok([
+        a.parse::<f32>().map_err(|_| format!("无效浮点数 '{}'", a))?,
+        b.parse::<f32>().map_err(|_| format!("无效浮点数 '{}'", b))?,
+        c.parse::<f32>().map_err(|_| format!("无效浮点数 '{}'", c))?,
+    ])
+}
+
 /// 解析标准 Adobe/Iridas .cube 3D LUT 文本并重排为内部 B 轴最快索引顺序
 pub fn parse_cube_lut(content: &str, fallback_name: &str) -> Result<ExternalCubeLut, String> {
     let mut size: Option<usize> = None;
+    let mut domain_min = [0.0f32; 3];
+    let mut domain_max = [1.0f32; 3];
     let mut raw_points: Vec<[u8; 3]> = Vec::new();
 
     for raw_line in content.lines() {
@@ -420,11 +472,15 @@ pub fn parse_cube_lut(content: &str, fallback_name: &str) -> Result<ExternalCube
             raw_points.reserve(n * n * n);
             continue;
         }
-        if line.starts_with("DOMAIN_MIN")
-            || line.starts_with("DOMAIN_MAX")
-            || line.starts_with("LUT_1D_INPUT_RANGE")
-            || line.starts_with("LUT_3D_INPUT_RANGE")
-        {
+        if let Some(rest) = line.strip_prefix("DOMAIN_MIN") {
+            domain_min = parse_vec3(rest)?;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("DOMAIN_MAX") {
+            domain_max = parse_vec3(rest)?;
+            continue;
+        }
+        if line.starts_with("LUT_1D_INPUT_RANGE") || line.starts_with("LUT_3D_INPUT_RANGE") {
             continue;
         }
 
@@ -466,12 +522,53 @@ pub fn parse_cube_lut(content: &str, fallback_name: &str) -> Result<ExternalCube
     // .cube 标准顺序为 R 最快、G 次之、B 最慢 (idx = b*N^2 + g*N + r)
     // 内部三线性插值器使用 B 最快、G 次之、R 最慢 (idx = r*N^2 + g*N + b)
     let mut lut = vec![[0u8; 3]; expected];
-    for b in 0..n {
-        for g in 0..n {
-            for r in 0..n {
-                let src = b * n * n + g * n + r;
-                let dst = r * n * n + g * n + b;
-                lut[dst] = raw_points[src];
+    let default_domain = domain_min == [0.0, 0.0, 0.0] && domain_max == [1.0, 1.0, 1.0];
+    if default_domain {
+        for b in 0..n {
+            for g in 0..n {
+                for r in 0..n {
+                    let src = b * n * n + g * n + r;
+                    let dst = r * n * n + g * n + b;
+                    lut[dst] = raw_points[src];
+                }
+            }
+        }
+    } else {
+        // 若存在非 [0, 1] 输入域，按 DOMAIN_MIN/MAX 重采样映射到 [0, 1] 规范网格，保证逐帧查表零额外开销
+        let max_idx = (n - 1) as f32;
+        let sample_axis = |v: f32, ch: usize| -> (usize, usize, f32) {
+            let span = (domain_max[ch] - domain_min[ch]).max(1e-6);
+            let norm = ((v - domain_min[ch]) / span).clamp(0.0, 1.0) * max_idx;
+            let i0 = (norm.floor() as usize).min(n - 2);
+            (i0, i0 + 1, norm - i0 as f32)
+        };
+        for r in 0..n {
+            let (r0, r1, fr) = sample_axis(r as f32 / max_idx, 0);
+            for g in 0..n {
+                let (g0, g1, fg) = sample_axis(g as f32 / max_idx, 1);
+                for b in 0..n {
+                    let (b0, b1, fb) = sample_axis(b as f32 / max_idx, 2);
+                    let idx = |ri: usize, gi: usize, bi: usize| bi * n * n + gi * n + ri;
+                    let c000 = raw_points[idx(r0, g0, b0)];
+                    let c001 = raw_points[idx(r0, g0, b1)];
+                    let c010 = raw_points[idx(r0, g1, b0)];
+                    let c011 = raw_points[idx(r0, g1, b1)];
+                    let c100 = raw_points[idx(r1, g0, b0)];
+                    let c101 = raw_points[idx(r1, g0, b1)];
+                    let c110 = raw_points[idx(r1, g1, b0)];
+                    let c111 = raw_points[idx(r1, g1, b1)];
+                    let mut out = [0u8; 3];
+                    for ch in 0..3 {
+                        let c00 = lerp(c000[ch] as f32, c001[ch] as f32, fb);
+                        let c01 = lerp(c010[ch] as f32, c011[ch] as f32, fb);
+                        let c10 = lerp(c100[ch] as f32, c101[ch] as f32, fb);
+                        let c11 = lerp(c110[ch] as f32, c111[ch] as f32, fb);
+                        let c0 = lerp(c00, c01, fg);
+                        let c1 = lerp(c10, c11, fg);
+                        out[ch] = lerp(c0, c1, fr).round().clamp(0.0, 255.0) as u8;
+                    }
+                    lut[r * n * n + g * n + b] = out;
+                }
             }
         }
     }
@@ -494,8 +591,8 @@ pub fn load_cube_file(path: &Path) -> Result<ExternalCubeLut, String> {
     parse_cube_lut(&content, fallback_name)
 }
 
-/// 扫描指定目录下所有 .cube 文件（按文件名排序）
-pub fn discover_luts_in_dir(dir: &Path) -> Vec<ExternalCubeLut> {
+/// 扫描指定目录下所有 .cube 文件路径（仅建索引不读内容，按文件名排序）
+pub fn discover_luts_in_dir(dir: &Path) -> Vec<ExternalLutEntry> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -511,19 +608,21 @@ pub fn discover_luts_in_dir(dir: &Path) -> Vec<ExternalCubeLut> {
         .collect();
     paths.sort();
 
-    let mut luts = Vec::new();
-    for path in paths {
-        match load_cube_file(&path) {
-            Ok(lut) => {
-                debug!("已加载外部 3D LUT: {} ({}³)", lut.name, lut.size);
-                luts.push(lut);
+    paths
+        .into_iter()
+        .map(|path| {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Custom LUT")
+                .to_string();
+            ExternalLutEntry {
+                name,
+                path,
+                cached: None,
             }
-            Err(err) => {
-                warn!("跳过无效 .cube 文件 {}: {}", path.display(), err);
-            }
-        }
-    }
-    luts
+        })
+        .collect()
 }
 
 #[cfg(test)]

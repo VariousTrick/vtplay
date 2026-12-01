@@ -194,7 +194,7 @@ impl RenderEngine {
                 if self.sixel.is_supported() {
                     self.sixel.render(frame, layout, writer)
                 } else {
-                    self.sextant.render(frame, layout, writer)
+                    self.halfblock.render(frame, layout, writer)
                 }
             }
             RenderMode::Sextant => self.sextant.render(frame, layout, writer),

@@ -16,6 +16,7 @@ const BAYER_4X4: [[i16; 4]; 4] = [
 pub struct SixelRenderer {
     scratch_buf: String,
     indices_buf: Vec<u8>,
+    band_masks_buf: Vec<u8>,
     sixel_supported: bool,
 }
 
@@ -24,6 +25,7 @@ impl SixelRenderer {
         Self {
             scratch_buf: String::with_capacity(512 * 1024),
             indices_buf: Vec::with_capacity(1280 * 720),
+            band_masks_buf: Vec::with_capacity(216 * 1280),
             sixel_supported: false,
         }
     }
@@ -107,15 +109,25 @@ impl SixelRenderer {
             let _ = write!(self.scratch_buf, "#{idx};2;{ri};{gi};{bi}");
         }
 
-        // 按 6 像素高的 Sixel 带逐条编码
-        let mut band_masks = vec![0u8; w];
+        // 按 6 像素高的 Sixel 带单次遍历桶式编码（避免按色数重复扫描整条色带）
+        let needed_masks = 216 * w;
+        if self.band_masks_buf.len() < needed_masks {
+            self.band_masks_buf.resize(needed_masks, 0);
+        }
         for band_y in (0..h).step_by(6) {
             let band_h = (h - band_y).min(6);
             let mut band_used = [false; 216];
             for dy in 0..band_h {
+                let bit = 1u8 << dy;
                 let row = &self.indices_buf[(band_y + dy) * w..(band_y + dy + 1) * w];
-                for &c in row {
-                    band_used[c as usize] = true;
+                for (x, &c) in row.iter().enumerate() {
+                    let ci = c as usize;
+                    let base = ci * w;
+                    if !band_used[ci] {
+                        band_used[ci] = true;
+                        self.band_masks_buf[base..base + w].fill(0);
+                    }
+                    self.band_masks_buf[base + x] |= bit;
                 }
             }
 
@@ -124,24 +136,15 @@ impl SixelRenderer {
                 if !present {
                     continue;
                 }
-                let target = c_idx as u8;
-                band_masks.fill(0);
-                for dy in 0..band_h {
-                    let bit = 1u8 << dy;
-                    let row = &self.indices_buf[(band_y + dy) * w..(band_y + dy + 1) * w];
-                    for (x, &c) in row.iter().enumerate() {
-                        if c == target {
-                            band_masks[x] |= bit;
-                        }
-                    }
-                }
-
                 if !first_in_band {
                     self.scratch_buf.push('$');
                 }
                 first_in_band = false;
-                let _ = write!(self.scratch_buf, "#{target}");
-                encode_rle_sixel_line(&band_masks, &mut self.scratch_buf);
+                let _ = write!(self.scratch_buf, "#{c_idx}");
+                encode_rle_sixel_line(
+                    &self.band_masks_buf[c_idx * w..(c_idx + 1) * w],
+                    &mut self.scratch_buf,
+                );
             }
 
             if band_y + 6 < h {

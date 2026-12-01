@@ -260,7 +260,7 @@ pub struct AppSettings {
     pub default_render_mode: RenderMode,
     /// 硬件解码偏好 (auto / vaapi / cuda / vulkan / no)
     pub hwdec: HwdecMode,
-    /// 网络流前向缓冲上限（MB，默认 128，范围 16 ~ 1024）
+    /// 网络流前向缓冲上限（MB，默认 128，范围 16 ~ 2048）
     pub cache_mb: usize,
     /// 视频回看缓存上限（MB，默认 64，范围 8 ~ 512；本地文件自动限制在 32MB 内）
     pub back_cache_mb: usize,
@@ -482,7 +482,7 @@ impl AppSettings {
                     }
                     "cache_mb" => {
                         if let Ok(v) = val.parse::<usize>() {
-                            settings.cache_mb = v.clamp(16, 1024);
+                            settings.cache_mb = v.clamp(16, 2048);
                         }
                     }
                     "back_cache_mb" => {

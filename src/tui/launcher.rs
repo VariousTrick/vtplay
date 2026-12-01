@@ -429,7 +429,7 @@ impl Launcher {
                             *saved_notice = true;
                         } else if *selected == 4 {
                             self.settings.cache_mb =
-                                self.settings.cache_mb.saturating_sub(16).clamp(16, 1024);
+                                self.settings.cache_mb.saturating_sub(16).clamp(16, 2048);
                             let _ = self.settings.save();
                             *saved_notice = true;
                         } else if *selected == 5 {
@@ -491,7 +491,7 @@ impl Launcher {
                             }
                             4 => {
                                 self.settings.cache_mb =
-                                    (self.settings.cache_mb + 16).clamp(16, 1024);
+                                    (self.settings.cache_mb + 16).clamp(16, 2048);
                             }
                             5 => {
                                 self.settings.back_cache_mb =

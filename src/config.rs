@@ -190,7 +190,7 @@ impl Config {
 
     pub fn effective_back_cache_bytes(&self, is_network: bool) -> usize {
         let mb = if is_network {
-            self.default_back_cache_mb.unwrap_or(64).clamp(8, 1024)
+            self.default_back_cache_mb.unwrap_or(64).clamp(8, 512)
         } else {
             self.default_back_cache_mb.unwrap_or(16).clamp(8, 32)
         };
