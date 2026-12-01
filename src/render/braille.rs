@@ -1,26 +1,16 @@
 // 24位真彩色盲文点阵（Braille 2x4）超清字符渲染器
 // 每个终端字符格映射 2x4 = 8 个子像素（Unicode U+2800..U+28FF），配合 Bayer 有序抖动算法，纯字符分辨率较 HalfBlock 提升 4 倍
 use crate::error::Result;
-use crate::render::buffer::RgbFrame;
 use crate::render::Layout;
+use crate::render::buffer::RgbFrame;
 use std::fmt::Write as FmtWrite;
 use std::io::Write;
 
 /// Unicode 盲文点阵位掩码表 [dy][dx]（dx ∈ 0..2, dy ∈ 0..4）
-const BRAILLE_BITS: [[u8; 2]; 4] = [
-    [0x01, 0x08],
-    [0x02, 0x10],
-    [0x04, 0x20],
-    [0x40, 0x80],
-];
+const BRAILLE_BITS: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 
 /// 2x4 Bayer 有序抖动阈值矩阵（0..255 均匀分布 8 级亮度门限）
-const BAYER_2X4: [[u16; 2]; 4] = [
-    [16, 144],
-    [208, 80],
-    [48, 176],
-    [240, 112],
-];
+const BAYER_2X4: [[u16; 2]; 4] = [[16, 144], [208, 80], [48, 176], [240, 112]];
 
 /// 盲文点阵像素渲染器
 pub struct BrailleRenderer {

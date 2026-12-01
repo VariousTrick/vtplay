@@ -2,12 +2,12 @@
 use crate::config::HwdecMode;
 use crate::error::{Result, VtplayError};
 use crate::render::buffer::RgbFrame;
+use ffmpeg_next::Packet;
 use ffmpeg_next::codec::context::Context;
 use ffmpeg_next::ffi;
 use ffmpeg_next::format::Pixel;
 use ffmpeg_next::software::scaling::{context::Context as ScalerContext, flag::Flags};
 use ffmpeg_next::util::frame::video::Video as VideoFrame;
-use ffmpeg_next::Packet;
 use std::ffi::c_void;
 use std::ptr;
 
@@ -89,7 +89,11 @@ fn find_codec_hw_pix_fmt(
 impl VideoDecoder {
     /// 根据视频流参数与硬解偏好初始化解码器（硬件失败时自动无感回退 CPU 软解）
     pub fn new(stream: &ffmpeg_next::Stream, hwdec_mode: HwdecMode) -> Result<Self> {
-        Self::from_parameters(&stream.parameters(), f64::from(stream.time_base()), hwdec_mode)
+        Self::from_parameters(
+            &stream.parameters(),
+            f64::from(stream.time_base()),
+            hwdec_mode,
+        )
     }
 
     /// 根据 Codec Parameters 与时间基准初始化解码器（支持运行时热重建切换硬/软解）
@@ -147,12 +151,12 @@ impl VideoDecoder {
                 d
             } else {
                 log::info!("硬件加速不可用或当前编码不支持，自动回退 CPU 软解");
-                let codec_ctx = Context::from_parameters(params.clone())
-                    .map_err(|e| VtplayError::VideoDecodeError(format!("创建解码上下文失败: {e}")))?;
-                codec_ctx
-                    .decoder()
-                    .video()
-                    .map_err(|e| VtplayError::VideoDecodeError(format!("打开视频解码器失败: {e}")))?
+                let codec_ctx = Context::from_parameters(params.clone()).map_err(|e| {
+                    VtplayError::VideoDecodeError(format!("创建解码上下文失败: {e}"))
+                })?;
+                codec_ctx.decoder().video().map_err(|e| {
+                    VtplayError::VideoDecodeError(format!("打开视频解码器失败: {e}"))
+                })?
             }
         } else {
             let codec_ctx = Context::from_parameters(params.clone())

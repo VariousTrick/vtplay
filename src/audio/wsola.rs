@@ -111,7 +111,8 @@ impl WsolaProcessor {
                 }
                 let tail_start = self.hop_out * ch;
                 let tail_end = self.win_frames * ch;
-                self.prev_tail.copy_from_slice(&self.in_buf[tail_start..tail_end]);
+                self.prev_tail
+                    .copy_from_slice(&self.in_buf[tail_start..tail_end]);
                 self.has_prev = true;
                 self.frac_pos = self.hop_out as f64 * speed;
                 let advance_frames = self.frac_pos.floor() as usize;
@@ -141,7 +142,8 @@ impl WsolaProcessor {
             // 保存新窗口的后半段作为下一次的 prev_tail
             let tail_start = (best_start + self.hop_out) * ch;
             let tail_end = (best_start + self.win_frames) * ch;
-            self.prev_tail.copy_from_slice(&self.in_buf[tail_start..tail_end]);
+            self.prev_tail
+                .copy_from_slice(&self.in_buf[tail_start..tail_end]);
 
             // 推进输入指针（按 hop_out * speed）
             self.frac_pos += self.hop_out as f64 * speed;
@@ -213,14 +215,16 @@ mod tests {
 
         let mut w_fast = WsolaProcessor::new(sr, ch);
         let mut out_fast = vec![0.0f32; 24000 * 2]; // 0.5s output at 2.0x should consume ~1.0s input
-        let (written_f, consumed_f) = w_fast.render_into(&mut src_fast, None, &mut out_fast, 1.0, 2.0);
+        let (written_f, consumed_f) =
+            w_fast.render_into(&mut src_fast, None, &mut out_fast, 1.0, 2.0);
         assert!(written_f >= 44000 && written_f <= out_fast.len());
         assert!(consumed_f > 75000 && consumed_f <= total_frames * 2);
         assert!(out_fast.iter().all(|v| v.is_finite()));
 
         let mut w_slow = WsolaProcessor::new(sr, ch);
         let mut out_slow = vec![0.0f32; 24000 * 2]; // 0.5s output at 0.5x should consume ~0.25s input
-        let (written_s, consumed_s) = w_slow.render_into(&mut src_slow, None, &mut out_slow, 1.0, 0.5);
+        let (written_s, consumed_s) =
+            w_slow.render_into(&mut src_slow, None, &mut out_slow, 1.0, 0.5);
         assert_eq!(written_s, out_slow.len());
         assert!(consumed_s > 15000 && consumed_s < 40000);
         assert!(out_slow.iter().all(|v| v.is_finite()));

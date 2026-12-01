@@ -1,10 +1,10 @@
-// 独立视频解码与关键帧内存缓存跳转管线（150MB 后向包缓存 + hr-seek=no 关键帧瞬跳）
+// 独立视频解码与关键帧内存缓存跳转管线（可配置后向包缓存 + hr-seek=no 关键帧跳转）
 use crate::config::HwdecMode;
 use crate::core::audio_pipeline::AudioCmd;
 use crate::core::decoder::VideoDecoder;
 use crate::render::buffer::RgbFrame;
-use ffmpeg_next::codec::Parameters;
 use ffmpeg_next::Packet;
+use ffmpeg_next::codec::Parameters;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,6 +24,13 @@ pub(crate) enum VideoCmd {
     SwitchHwdec(HwdecMode, f64, u64),
     SetResolution(u32, u32),
     Stop,
+}
+
+/// 暂存队列中的待解码视频包（显式追踪是否仍计入前向 buffered_bytes，避免重复扣减）
+struct StagedPacket {
+    epoch: u64,
+    packet: Option<Packet>,
+    counted_in_buffered: bool,
 }
 
 /// 视频解码与色彩转换工作循环（高优先级并行解码器）
@@ -52,7 +59,7 @@ pub(crate) fn run_video_worker(
 
     let mut history_packets: VecDeque<(f64, bool, Packet)> = VecDeque::new();
     let mut history_bytes: usize = 0;
-    let mut staging_packets: VecDeque<(u64, Option<Packet>)> = VecDeque::new();
+    let mut staging_packets: VecDeque<StagedPacket> = VecDeque::new();
     earliest_cache_pts.store(f64::INFINITY.to_bits(), Ordering::Relaxed);
 
     while running.load(Ordering::Relaxed) {
@@ -86,33 +93,42 @@ pub(crate) fn run_video_worker(
                         cvar.notify_all();
                     }
 
-                    while let Ok(item) = packet_rx.try_recv() {
-                        staging_packets.push_back(item);
+                    while let Ok((ep, pkt_opt)) = packet_rx.try_recv() {
+                        staging_packets.push_back(StagedPacket {
+                            epoch: ep,
+                            packet: pkt_opt,
+                            counted_in_buffered: true,
+                        });
                     }
 
-                    let mut all_packets: VecDeque<(f64, bool, Packet)> = VecDeque::new();
-                    for item in history_packets.drain(..) {
-                        all_packets.push_back(item);
+                    let mut all_packets: VecDeque<(f64, bool, Packet, bool)> = VecDeque::new();
+                    for (pts, is_key, pkt) in history_packets.drain(..) {
+                        all_packets.push_back((pts, is_key, pkt, false));
                     }
                     history_bytes = 0;
 
-                    for (pkt_epoch, pkt_opt) in staging_packets.drain(..) {
-                        if pkt_epoch >= current_demux_epoch {
-                            if let Some(pkt) = pkt_opt {
+                    for sp in staging_packets.drain(..) {
+                        if sp.epoch >= current_demux_epoch {
+                            if let Some(pkt) = sp.packet {
                                 let pts_secs = pkt
                                     .pts()
                                     .or_else(|| pkt.dts())
                                     .map(|p| (p as f64) * time_base)
                                     .unwrap_or(0.0);
                                 let is_key = pkt.is_key();
-                                all_packets.push_back((pts_secs, is_key, pkt));
+                                all_packets.push_back((
+                                    pts_secs,
+                                    is_key,
+                                    pkt,
+                                    sp.counted_in_buffered,
+                                ));
                             }
                         }
                     }
 
                     let mut best_before: Option<(usize, f64)> = None;
                     let mut best_after: Option<(usize, f64)> = None;
-                    for (idx, (pts, is_key, _pkt)) in all_packets.iter().enumerate() {
+                    for (idx, (pts, is_key, _pkt, _)) in all_packets.iter().enumerate() {
                         if !*is_key {
                             continue;
                         }
@@ -155,13 +171,11 @@ pub(crate) fn run_video_worker(
                     };
 
                     for _ in 0..key_idx {
-                        if let Some((p, is_key, pkt)) = all_packets.pop_front() {
+                        if let Some((p, is_key, pkt, counted)) = all_packets.pop_front() {
                             let sz = pkt.size();
-                            let _ = buffered_bytes.try_update(
-                                Ordering::Relaxed,
-                                Ordering::Relaxed,
-                                |b| Some(b.saturating_sub(sz)),
-                            );
+                            if counted {
+                                sub_buffered_bytes(&buffered_bytes, sz);
+                            }
                             history_bytes += sz;
                             history_packets.push_back((p, is_key, pkt));
                         }
@@ -170,13 +184,11 @@ pub(crate) fn run_video_worker(
                     let (target_w, target_h) = *target_res.lock().unwrap();
                     let mut reached = false;
 
-                    while let Some((pts, is_key, pkt)) = all_packets.pop_front() {
+                    while let Some((pts, is_key, pkt, counted)) = all_packets.pop_front() {
                         let sz = pkt.size();
-                        let _ = buffered_bytes.try_update(
-                            Ordering::Relaxed,
-                            Ordering::Relaxed,
-                            |b| Some(b.saturating_sub(sz)),
-                        );
+                        if counted {
+                            sub_buffered_bytes(&buffered_bytes, sz);
+                        }
 
                         if target_w > 0 && target_h > 0 {
                             if let Ok(frames) = decoder.decode_packet(&pkt, target_w, target_h) {
@@ -201,8 +213,12 @@ pub(crate) fn run_video_worker(
                         history_packets.push_back((pts, is_key, pkt));
                     }
 
-                    for (_pts, _is_key, pkt) in all_packets {
-                        staging_packets.push_back((current_demux_epoch, Some(pkt)));
+                    for (_pts, _is_key, pkt, counted) in all_packets {
+                        staging_packets.push_back(StagedPacket {
+                            epoch: current_demux_epoch,
+                            packet: Some(pkt),
+                            counted_in_buffered: counted,
+                        });
                     }
 
                     while history_bytes > max_history_bytes && history_packets.len() > 10 {
@@ -221,19 +237,39 @@ pub(crate) fn run_video_worker(
                     }
                 }
                 VideoCmd::SwitchHwdec(new_mode, current_pts, generation) => {
-                    if let Ok(new_dec) = VideoDecoder::from_parameters(&video_params.0, time_base, new_mode) {
+                    if let Ok(new_dec) =
+                        VideoDecoder::from_parameters(&video_params.0, time_base, new_mode)
+                    {
                         if let Ok(mut lbl) = decode_label.lock() {
                             *lbl = new_dec.decode_label();
                         }
                         decoder = new_dec;
                     }
-                    // 重建解码器后从当前位置附近关键帧重启解码，确保参考帧链完整且音画平滑衔接
+                    // 重建解码器后优先从历史缓存中最近的关键帧重放解码，避免长 GOP 卡到下一个 I 帧
                     current_render_gen = generation;
                     {
                         let (lock, cvar) = &*frame_queue;
                         let mut q = lock.lock().unwrap();
                         q.clear();
                         cvar.notify_all();
+                    }
+                    if let Some(key_idx) = history_packets
+                        .iter()
+                        .rposition(|(p, is_key, _)| *is_key && *p <= current_pts + 0.05)
+                    {
+                        let mut replayed = VecDeque::new();
+                        for (_, _, pkt) in history_packets.drain(key_idx..) {
+                            history_bytes = history_bytes.saturating_sub(pkt.size());
+                            replayed.push_back(StagedPacket {
+                                epoch: current_demux_epoch,
+                                packet: Some(pkt),
+                                counted_in_buffered: false,
+                            });
+                        }
+                        while let Some(item) = staging_packets.pop_front() {
+                            replayed.push_back(item);
+                        }
+                        staging_packets = replayed;
                     }
                     fast_forward_target = Some(current_pts);
                     need_audio_snap = true;
@@ -258,11 +294,19 @@ pub(crate) fn run_video_worker(
             continue;
         }
 
-        let (pkt_gen, packet_opt) = if let Some(item) = staging_packets.pop_front() {
+        let StagedPacket {
+            epoch: pkt_gen,
+            packet: packet_opt,
+            counted_in_buffered,
+        } = if let Some(item) = staging_packets.pop_front() {
             item
         } else {
             match packet_rx.recv_timeout(Duration::from_millis(15)) {
-                Ok(item) => item,
+                Ok((epoch, packet)) => StagedPacket {
+                    epoch,
+                    packet,
+                    counted_in_buffered: true,
+                },
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
@@ -270,9 +314,9 @@ pub(crate) fn run_video_worker(
 
         if let Some(packet) = &packet_opt {
             let size = packet.size();
-            let _ = buffered_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
-                Some(b.saturating_sub(size))
-            });
+            if counted_in_buffered {
+                sub_buffered_bytes(&buffered_bytes, size);
+            }
             let pts_secs = packet
                 .pts()
                 .or_else(|| packet.dts())
@@ -362,6 +406,12 @@ pub(crate) fn run_video_worker(
     }
 }
 
+fn sub_buffered_bytes(buffered_bytes: &AtomicUsize, sz: usize) {
+    let _ = buffered_bytes.try_update(Ordering::Relaxed, Ordering::Relaxed, |b| {
+        Some(b.saturating_sub(sz))
+    });
+}
+
 /// 仅记录后向缓存中“最早可解码关键帧”的 PTS；若暂无关键帧则记为 INFINITY
 fn update_earliest_key_pts(
     history_packets: &VecDeque<(f64, bool, Packet)>,
@@ -373,4 +423,31 @@ fn update_earliest_key_pts(
         .map(|(pts, _, _)| *pts)
         .unwrap_or(f64::INFINITY);
     earliest_cache_pts.store(earliest_key.to_bits(), Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_staged_packet_replay_does_not_double_subtract_buffered_bytes() {
+        let buffered = AtomicUsize::new(1000);
+        let from_rx = StagedPacket {
+            epoch: 1,
+            packet: None,
+            counted_in_buffered: true,
+        };
+        let from_replay = StagedPacket {
+            epoch: 1,
+            packet: None,
+            counted_in_buffered: false,
+        };
+        if from_rx.counted_in_buffered {
+            sub_buffered_bytes(&buffered, 400);
+        }
+        if from_replay.counted_in_buffered {
+            sub_buffered_bytes(&buffered, 400);
+        }
+        assert_eq!(buffered.load(Ordering::Relaxed), 600);
+    }
 }

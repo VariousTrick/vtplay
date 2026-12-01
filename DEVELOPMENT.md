@@ -63,8 +63,8 @@ while event::poll(Duration::ZERO)? {
 ### 4. 双向内存缓存、音视频管线解耦与 Kitty 共享内存传输
 - **三线程解耦管线（`src/core/pipeline.rs`、`video_pipeline.rs`、`audio_pipeline.rs`）**：
   - `pipeline.rs` 仅负责 `Demuxer` 解复用分发与协调；
-  - `video_pipeline.rs` 维护 150MB 视频压缩包后向缓存并追踪最早可解码关键帧 `earliest_cache_pts`，缓存命中时直接跳转附近关键帧并向音频线程发送 `SnapTo`；
-  - `audio_pipeline.rs` 维护 30MB 音频压缩包历史与 ~1.5s 解码 PCM 水位，通过 `AudioFrame::pts()` + `AudioPlayer::set_base_pts` 单次重建流对齐时钟，`AudioPlayer` 结合 `hw_latency_us` 实时补偿硬件/蓝牙输出延迟；
+  - `video_pipeline.rs` 维护可配置上限的视频压缩包后向缓存并追踪最早可解码关键帧 `earliest_cache_pts`，缓存命中时直接跳转附近关键帧并向音频线程发送 `SnapTo`；
+  - `audio_pipeline.rs` 维护音频压缩包回看历史与 ~1.5s 解码 PCM 水位，通过 `AudioFrame::pts()` + `AudioPlayer::set_base_pts` 重建流对齐时钟，`AudioPlayer` 结合 `hw_latency_us` 补偿硬件/蓝牙输出延迟；
   - `demuxer.rs` 在跨缓存 Seek 时按 `video_stream_index` + `AVSEEK_FLAG_BACKWARD` 直接寻址视频关键帧。
 - **Kitty POSIX 共享内存传输（`src/render/kitty.rs`）**：
   - 启动时通过 `a=q` 探测终端 `t=s` 支持情况，支持时通过 `shm_open` 将像素写入 `/dev/shm` 避免 Base64 编码与 PTY 文本吞吐，否则回退 Base64。
@@ -85,7 +85,7 @@ cargo clippy
 # Debug 调试编译
 cargo build
 
-# Release 极致性能优化编译（启用 LTO 与 opt-level 3）
+# Release 优化编译（Cargo 默认 opt-level = 3）
 cargo build --release
 
 # 带参数运行测试真实视频

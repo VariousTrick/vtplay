@@ -13,7 +13,7 @@ use clap::Parser;
 use config::Config;
 use std::path::PathBuf;
 use std::process;
-use tui::{scan_dir_videos, AppSettings, Launcher, PlaylistEntry};
+use tui::{AppSettings, Launcher, PlaylistEntry, scan_dir_videos};
 
 fn main() {
     let config = Config::parse();
@@ -29,6 +29,13 @@ fn main() {
     }
 
     if let Some(file) = &config.file {
+        if is_audio_only_file(file) {
+            eprintln!(
+                "\x1b[31;1m[vtplay]\x1b[0m 不支持纯音频文件，请传入视频文件或直链: {}",
+                file.display()
+            );
+            process::exit(1);
+        }
         // 命令行显式指定文件/目录/URL：按设置决定是否扫描目录或同目录兄弟视频
         let settings = AppSettings::load();
         let mut launch_cfg = config.clone();
@@ -50,7 +57,10 @@ fn main() {
                     if !launch_cfg.cli_hwdec_override {
                         launch_cfg.hwdec = Some(settings.hwdec);
                     }
-                    play_queue(launch_cfg, target.queue, target.start_idx);
+                    if let Err(err) = try_play_queue(launch_cfg, target.queue, target.start_idx) {
+                        log::warn!("启动器播放失败，已退回主菜单: {err}");
+                        launcher.set_status_message(format!("播放失败: {err}"));
+                    }
                 }
                 Ok(None) => {
                     // 用户选择退出
@@ -94,9 +104,7 @@ fn build_cli_playlist(
                 let canon = file.canonicalize().ok();
                 let start_idx = siblings
                     .iter()
-                    .position(|p| {
-                        p == file || (canon.is_some() && p.canonicalize().ok() == canon)
-                    })
+                    .position(|p| p == file || (canon.is_some() && p.canonicalize().ok() == canon))
                     .unwrap_or(0);
                 let queue: Vec<PlaylistEntry> = siblings
                     .into_iter()
@@ -117,11 +125,59 @@ fn build_cli_playlist(
     )
 }
 
-fn play_queue(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) {
+fn is_audio_only_file(path: &std::path::Path) -> bool {
+    const AUDIO_EXTS: &[&str] = &["mp3", "flac", "wav", "aac", "m4a", "ogg", "opus"];
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+fn try_play_queue(
+    config: Config,
+    queue: Vec<PlaylistEntry>,
+    start_idx: usize,
+) -> error::Result<()> {
     let mut app = App::with_playlist(config, queue, start_idx);
-    if let Err(err) = app.run() {
+    app.run()?;
+    Ok(())
+}
+
+fn play_queue(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) {
+    if let Err(err) = try_play_queue(config, queue, start_idx) {
         log::error!("播放器运行致命错误: {err}");
         eprintln!("\x1b[31;1m[vtplay 运行错误]\x1b[0m {err}");
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_audio_only_file() {
+        assert!(is_audio_only_file(std::path::Path::new("song.mp3")));
+        assert!(is_audio_only_file(std::path::Path::new("track.FLAC")));
+        assert!(!is_audio_only_file(std::path::Path::new("movie.mp4")));
+        assert!(!is_audio_only_file(std::path::Path::new("clip.mkv")));
+    }
+
+    #[test]
+    fn test_build_cli_playlist_applies_start_only_to_initial_entry() {
+        let dir = std::env::temp_dir().join("vtplay_test_cli_start");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ep1 = dir.join("01.mp4");
+        let ep2 = dir.join("02.mp4");
+        std::fs::write(&ep1, b"").unwrap();
+        std::fs::write(&ep2, b"").unwrap();
+
+        let (queue, idx) = build_cli_playlist(&ep1, Some(120.0), true);
+        assert_eq!(queue.len(), 2);
+        assert_eq!(idx, 0);
+        assert_eq!(queue[0].start_pts, Some(120.0));
+        assert_eq!(queue[1].start_pts, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

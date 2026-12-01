@@ -1,8 +1,8 @@
 // 媒体解封装与流分离模块
 use crate::error::{Result, VtplayError};
+use ffmpeg_next::Packet;
 use ffmpeg_next::format::context::Input;
 use ffmpeg_next::media::Type;
-use ffmpeg_next::Packet;
 use std::path::Path;
 
 /// 流类型标识
@@ -95,12 +95,16 @@ impl Demuxer {
     /// 获取视频流时间基准（用于计算数据包绝对 PTS）
     #[allow(dead_code)]
     pub fn video_time_base(&self) -> f64 {
-        self.video_stream().map(|s| f64::from(s.time_base())).unwrap_or(0.0)
+        self.video_stream()
+            .map(|s| f64::from(s.time_base()))
+            .unwrap_or(0.0)
     }
 
     /// 获取音频流时间基准（用于计算数据包绝对 PTS）
     pub fn audio_time_base(&self) -> f64 {
-        self.audio_stream().map(|s| f64::from(s.time_base())).unwrap_or(0.0)
+        self.audio_stream()
+            .map(|s| f64::from(s.time_base()))
+            .unwrap_or(0.0)
     }
 
     /// 读取下一个数据包并标识其所属流类型
@@ -150,5 +154,3 @@ impl Demuxer {
         Ok(())
     }
 }
-
-

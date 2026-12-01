@@ -1,7 +1,7 @@
 // 经典 ASCII 字符灰度矩阵渲染器（基于 Layout 绝对坐标输出与严格内存安全防线）
 use crate::error::Result;
-use crate::render::buffer::RgbFrame;
 use crate::render::Layout;
+use crate::render::buffer::RgbFrame;
 use std::fmt::Write as FmtWrite;
 use std::io::Write;
 

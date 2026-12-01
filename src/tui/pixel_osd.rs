@@ -139,7 +139,15 @@ impl PixelFontRenderer {
                     }
                     let shadow_a = ((cov as u16 * 210) / 255) as u8;
                     for (ox, oy) in [(1, 1), (0, 1), (1, 0), (-1, 0), (0, -1)] {
-                        blend_px(&mut rgba, img_w, img_h, base_x + dx as i32 + ox, base_y + dy as i32 + oy, [8, 10, 14], shadow_a);
+                        blend_px(
+                            &mut rgba,
+                            img_w,
+                            img_h,
+                            base_x + dx as i32 + ox,
+                            base_y + dy as i32 + oy,
+                            [8, 10, 14],
+                            shadow_a,
+                        );
                     }
                 }
             }
@@ -157,7 +165,15 @@ impl PixelFontRenderer {
                     if cov == 0 {
                         continue;
                     }
-                    blend_px(&mut rgba, img_w, img_h, base_x + dx as i32, base_y + dy as i32, rgb, cov);
+                    blend_px(
+                        &mut rgba,
+                        img_w,
+                        img_h,
+                        base_x + dx as i32,
+                        base_y + dy as i32,
+                        rgb,
+                        cov,
+                    );
                 }
             }
         }
@@ -165,7 +181,9 @@ impl PixelFontRenderer {
         // 4. 计算在视频区左上角或右上角占用的终端网格位置
         let cw = cell_px.0.max(6) as usize;
         let ch = cell_px.1.max(12) as usize;
-        let cols = ((img_w + cw - 1) / cw).max(1).min(avail_w.saturating_sub(2) as usize) as u16;
+        let cols = ((img_w + cw - 1) / cw)
+            .max(1)
+            .min(avail_w.saturating_sub(2) as usize) as u16;
         let rows = ((img_h + ch - 1) / ch).max(1).min(6) as u16;
         let start_col = match position {
             OsdPosition::TopLeft => 2,
@@ -213,7 +231,10 @@ fn load_custom_or_system_font(spec: &str) -> Option<Font> {
             }
         }
         // 通过 fontconfig 按字体名称查找（仅启动时查询一次，零播放损耗）
-        if let Ok(out) = Command::new("fc-match").args(["-f", "%{file}", trimmed]).output() {
+        if let Ok(out) = Command::new("fc-match")
+            .args(["-f", "%{file}", trimmed])
+            .output()
+        {
             if out.status.success() {
                 let resolved = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !resolved.is_empty() {
@@ -272,7 +293,15 @@ mod tests {
         let mut pf = PixelFontRenderer::new();
         if pf.is_available() {
             let seq = pf
-                .render_toast_kitty(9002, "▶▶ +5s 00:12", 32.0, [230, 235, 245], OsdPosition::TopLeft, 120, (10, 20))
+                .render_toast_kitty(
+                    9002,
+                    "▶▶ +5s 00:12",
+                    32.0,
+                    [230, 235, 245],
+                    OsdPosition::TopLeft,
+                    120,
+                    (10, 20),
+                )
                 .expect("Should render kitty toast");
             assert!(seq.contains("a=T,f=32,i=9002"));
         }

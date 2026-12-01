@@ -1,8 +1,8 @@
 // 右侧分屏三分区播放列表（当前列表 / 历史记录 / 收藏夹）状态管理与渲染组件
 use crate::tui::history::{HistoryItem, HistoryManager};
 use crate::tui::osd::{
-    C_BADGE_BG, C_CYAN, C_GREEN, C_PEACH, C_PURPLE, C_RESET, C_TEXT_DIM, C_TEXT_MAIN,
-    C_TEXT_MUTED, C_YELLOW,
+    C_BADGE_BG, C_CYAN, C_GREEN, C_PEACH, C_PURPLE, C_RESET, C_TEXT_DIM, C_TEXT_MAIN, C_TEXT_MUTED,
+    C_YELLOW,
 };
 use crate::tui::settings::{AppSettings, FavoriteItem, FavoritesManager, LoopMode};
 use crate::tui::text_width::{str_width, truncate_to_width};
@@ -319,7 +319,10 @@ impl PlaylistState {
         out.push_str(C_RESET);
 
         // 第 2 行：状态开关提示（自动连播 + 收藏标记）
-        let is_cur_fav = self.favorites_cache.iter().any(|f| f.url_or_path == current_url);
+        let is_cur_fav = self
+            .favorites_cache
+            .iter()
+            .any(|f| f.url_or_path == current_url);
         let auto_badge = match settings.loop_mode {
             LoopMode::StopAtEnd => format!("{C_TEXT_MUTED}播完停止"),
             LoopMode::Sequential => format!("{C_GREEN}顺序连播"),
@@ -359,7 +362,10 @@ impl PlaylistState {
         for row_off in 0..list_cap {
             let row = list_start_row + row_off;
             let item_idx = scroll + row_off;
-            let _ = write!(out, "\x1b[{row};{start_col}H{C_RESET}{C_TEXT_DIM}│{C_RESET}");
+            let _ = write!(
+                out,
+                "\x1b[{row};{start_col}H{C_RESET}{C_TEXT_DIM}│{C_RESET}"
+            );
 
             if item_idx < total_items {
                 let is_selected = item_idx == cursor;

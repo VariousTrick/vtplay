@@ -1,7 +1,7 @@
 // 零外部依赖 Sixel 图形协议渲染器（带 DA1 终端能力探测 + 216 色有序抖动 + RLE 编码）
 use crate::error::Result;
-use crate::render::buffer::RgbFrame;
 use crate::render::Layout;
+use crate::render::buffer::RgbFrame;
 use std::fmt::Write as FmtWrite;
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -59,7 +59,11 @@ impl SixelRenderer {
         layout: &Layout,
         writer: &mut W,
     ) -> Result<()> {
-        if frame.width == 0 || frame.height == 0 || layout.render_cols == 0 || layout.render_rows == 0 {
+        if frame.width == 0
+            || frame.height == 0
+            || layout.render_cols == 0
+            || layout.render_rows == 0
+        {
             return Ok(());
         }
 
@@ -96,7 +100,10 @@ impl SixelRenderer {
         self.scratch_buf.clear();
         let start_row = layout.pad_y + 1;
         let start_col = layout.pad_x + 1;
-        let _ = write!(self.scratch_buf, "\x1b[{start_row};{start_col}H\x1bPq\"1;1;{w};{h}");
+        let _ = write!(
+            self.scratch_buf,
+            "\x1b[{start_row};{start_col}H\x1bPq\"1;1;{w};{h}"
+        );
 
         // 仅写入当前帧实际用到的调色板颜色
         for (idx, &used) in used_colors.iter().enumerate() {

@@ -38,7 +38,10 @@ impl AudioPlayer {
             cpal::default_host()
         };
 
-        log::info!("正在通过音频宿主 [{:?}] 获取系统默认音频输出设备...", host.id());
+        log::info!(
+            "正在通过音频宿主 [{:?}] 获取系统默认音频输出设备...",
+            host.id()
+        );
 
         let device = host
             .default_output_device()
@@ -69,7 +72,8 @@ impl AudioPlayer {
             buffer_size,
         };
 
-        let buffer: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::with_capacity(48000 * 4)));
+        let buffer: Arc<Mutex<VecDeque<f32>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(48000 * 4)));
         let history_buffer: Arc<Mutex<VecDeque<f32>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(48000 * 4)));
         let played_samples = Arc::new(AtomicU64::new(0));
@@ -195,7 +199,8 @@ impl AudioPlayer {
             }
         }
 
-        let total_played = played_samples.fetch_add(actual_played, Ordering::Relaxed) + actual_played;
+        let total_played =
+            played_samples.fetch_add(actual_played, Ordering::Relaxed) + actual_played;
         if actual_played > 0 {
             if let Ok(mut cb) = last_callback.lock() {
                 *cb = Some((std::time::Instant::now(), total_played));
@@ -376,7 +381,10 @@ impl AudioPlayer {
             self.buffer.lock().map(|b| need < b.len()).unwrap_or(false)
         } else if target_secs < current {
             let need = ((current - target_secs) * rate_chan).round() as usize;
-            self.history_buffer.lock().map(|h| need <= h.len()).unwrap_or(false)
+            self.history_buffer
+                .lock()
+                .map(|h| need <= h.len())
+                .unwrap_or(false)
         } else {
             true
         }
@@ -387,7 +395,8 @@ impl AudioPlayer {
     pub fn skip_to(&self, target_secs: f64) -> bool {
         let current = self.current_pts();
         let rate_chan = self.sample_rate as f64 * self.channels as f64;
-        let fade_samples = ((self.sample_rate as f64 * 0.003) as usize * self.channels as usize).max(64);
+        let fade_samples =
+            ((self.sample_rate as f64 * 0.003) as usize * self.channels as usize).max(64);
 
         if target_secs > current {
             // 前向快进：裁切已有待播放缓冲，并将裁切的采样记录入历史缓冲
@@ -528,8 +537,10 @@ impl AudioPlayer {
 
     /// 设置播放倍速 (0.20 ~ 4.00)
     pub fn set_speed(&self, speed: f64) {
-        self.speed_bits
-            .store((speed as f32).clamp(0.20, 4.00).to_bits(), Ordering::Relaxed);
+        self.speed_bits.store(
+            (speed as f32).clamp(0.20, 4.00).to_bits(),
+            Ordering::Relaxed,
+        );
     }
 
     pub fn speed(&self) -> f64 {
@@ -538,7 +549,8 @@ impl AudioPlayer {
 
     /// 设置播放音量 (0.0 ~ 2.0)
     pub fn set_volume(&self, volume: f32) {
-        self.volume_bits.store(volume.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+        self.volume_bits
+            .store(volume.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn volume(&self) -> f32 {

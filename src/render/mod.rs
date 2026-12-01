@@ -84,8 +84,11 @@ impl RenderEngine {
         std::env::var("GHOSTTY_RESOURCES_DIR").is_ok()
             || std::env::var("KITTY_WINDOW_ID").is_ok()
             || std::env::var("WEZTERM_PANE").is_ok()
-            || std::env::var("TERM_PROGRAM").map_or(false, |p| p.contains("ghostty") || p == "WezTerm")
-            || std::env::var("TERM").map_or(false, |t| t.contains("kitty") || t.contains("ghostty") || t.contains("wezterm"))
+            || std::env::var("TERM_PROGRAM")
+                .map_or(false, |p| p.contains("ghostty") || p == "WezTerm")
+            || std::env::var("TERM").map_or(false, |t| {
+                t.contains("kitty") || t.contains("ghostty") || t.contains("wezterm")
+            })
     }
 
     /// 探测终端最佳图形能力
@@ -172,7 +175,10 @@ impl RenderEngine {
     }
 
     /// 加载指定路径的外部 .cube 3D LUT 文件
-    pub fn load_filter_lut(&mut self, path: &std::path::Path) -> std::result::Result<String, String> {
+    pub fn load_filter_lut(
+        &mut self,
+        path: &std::path::Path,
+    ) -> std::result::Result<String, String> {
         self.filter.load_external_file(path)
     }
 

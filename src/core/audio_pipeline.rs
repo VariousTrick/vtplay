@@ -1,14 +1,14 @@
 // 参照 MPV 架构的独立音频解码与时钟对齐管线
 // 设计原则：
-// 1. 压缩包统一缓存（30MB 回看历史 + 待解码队列），仅维持 ~1.5s 已解码 PCM 水位；
+// 1. 压缩包统一缓存（音频回看历史 + 待解码队列），仅维持 ~1.5s 已解码 PCM 水位；
 // 2. HardSeek / SnapTo 每次仅重置一次硬件输出流（Cork 态），不再重复销毁重建；
 // 3. 以解码器真实吐出的 AudioFrame::pts() 校准 AudioPlayer 基准时间戳（set_base_pts），避免包 PTS 与帧 PTS 偏移。
 use crate::audio::{AudioDecoder, AudioPlayer};
 use ffmpeg_next::Packet;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 

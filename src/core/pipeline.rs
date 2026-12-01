@@ -68,7 +68,11 @@ impl PlaybackPipeline {
                         player.set_volume(config.effective_volume(1.0));
                         player.set_mute(config.mute);
 
-                        match AudioDecoder::new(&audio_stream, player.sample_rate(), player.channels()) {
+                        match AudioDecoder::new(
+                            &audio_stream,
+                            player.sample_rate(),
+                            player.channels(),
+                        ) {
                             Ok(decoder) => {
                                 log::info!(
                                     "多线程音频管线就绪: 设备=[{}] 采样率={}Hz 声道={}",
@@ -213,7 +217,8 @@ impl PlaybackPipeline {
         };
 
         // 6. 派生【线程 3: 独立音频按需解码 Worker】
-        let audio_handle = if let (Some(adec), Some(aplayer)) = (audio_decoder, audio_player.clone())
+        let audio_handle = if let (Some(adec), Some(aplayer)) =
+            (audio_decoder, audio_player.clone())
         {
             let running = Arc::clone(&running);
             let buffered_bytes = Arc::clone(&buffered_bytes);
@@ -425,7 +430,9 @@ impl PlaybackPipeline {
         } else {
             self.earliest_cache_pts
                 .store(f64::INFINITY.to_bits(), Ordering::Relaxed);
-            let _ = self.audio_cmd_tx.send(AudioCmd::HardSeek(target, generation));
+            let _ = self
+                .audio_cmd_tx
+                .send(AudioCmd::HardSeek(target, generation));
             let _ = self.demux_cmd_tx.send(DemuxCmd::Seek(target, generation));
             let _ = self.video_cmd_tx.send(VideoCmd::Seek(target, generation));
             false
@@ -436,7 +443,11 @@ impl PlaybackPipeline {
     pub fn cache_range(&self) -> (f64, f64) {
         let earliest = f64::from_bits(self.earliest_cache_pts.load(Ordering::Relaxed));
         let latest = f64::from_bits(self.latest_demux_pts.load(Ordering::Relaxed));
-        let safe_earliest = if earliest.is_finite() { earliest } else { latest };
+        let safe_earliest = if earliest.is_finite() {
+            earliest
+        } else {
+            latest
+        };
         (safe_earliest, latest)
     }
 

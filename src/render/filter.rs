@@ -158,7 +158,10 @@ impl ColorFilter {
         Ok(())
     }
 
-    fn try_activate_next_external(&mut self, start_idx: usize) -> Option<(String, Option<u16>, bool)> {
+    fn try_activate_next_external(
+        &mut self,
+        start_idx: usize,
+    ) -> Option<(String, Option<u16>, bool)> {
         while start_idx < self.external_luts.len() {
             match self.activate_external(start_idx) {
                 Ok(()) => {
@@ -490,7 +493,11 @@ fn eval_selective_hue(
     let fg_g = lerp(luma, g, sat_boost) * 1.04;
     let fg_b = lerp(luma, b, sat_boost) * 1.04;
 
-    (lerp(bg_r, fg_r, w), lerp(bg_g, fg_g, w), lerp(bg_b, fg_b, w))
+    (
+        lerp(bg_r, fg_r, w),
+        lerp(bg_g, fg_g, w),
+        lerp(bg_b, fg_b, w),
+    )
 }
 
 fn parse_vec3(rest: &str) -> Result<[f32; 3], String> {
@@ -499,9 +506,12 @@ fn parse_vec3(rest: &str) -> Result<[f32; 3], String> {
         return Err(format!("无效的三元向量: {}", rest.trim()));
     };
     Ok([
-        a.parse::<f32>().map_err(|_| format!("无效浮点数 '{}'", a))?,
-        b.parse::<f32>().map_err(|_| format!("无效浮点数 '{}'", b))?,
-        c.parse::<f32>().map_err(|_| format!("无效浮点数 '{}'", c))?,
+        a.parse::<f32>()
+            .map_err(|_| format!("无效浮点数 '{}'", a))?,
+        b.parse::<f32>()
+            .map_err(|_| format!("无效浮点数 '{}'", b))?,
+        c.parse::<f32>()
+            .map_err(|_| format!("无效浮点数 '{}'", c))?,
     ])
 }
 
@@ -555,15 +565,9 @@ pub fn parse_cube_lut(content: &str, fallback_name: &str) -> Result<ExternalCube
         if parts.next().is_some() {
             return Err(format!("LUT 数据行列数过多: {}", line));
         }
-        let r: f32 = rs
-            .parse()
-            .map_err(|_| format!("无效浮点数 '{}'", rs))?;
-        let g: f32 = gs
-            .parse()
-            .map_err(|_| format!("无效浮点数 '{}'", gs))?;
-        let b: f32 = bs
-            .parse()
-            .map_err(|_| format!("无效浮点数 '{}'", bs))?;
+        let r: f32 = rs.parse().map_err(|_| format!("无效浮点数 '{}'", rs))?;
+        let g: f32 = gs.parse().map_err(|_| format!("无效浮点数 '{}'", gs))?;
+        let b: f32 = bs.parse().map_err(|_| format!("无效浮点数 '{}'", bs))?;
 
         raw_points.push([
             (r.clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -719,17 +723,33 @@ mod tests {
         let filter = ColorFilter::with_hue_config(ColorFilterPreset::CustomHue, 355.0, 20.0);
         let mut data = vec![220, 20, 35, 20, 200, 30];
         filter.apply_in_place(&mut data);
-        assert!(data[0] > data[1] + 100, "red pixel lost red: {:?}", &data[0..3]);
+        assert!(
+            data[0] > data[1] + 100,
+            "red pixel lost red: {:?}",
+            &data[0..3]
+        );
         let green_chroma = (data[4] as i32 - data[3] as i32).abs();
-        assert!(green_chroma < 30, "green pixel was not desaturated: {:?}", &data[3..6]);
+        assert!(
+            green_chroma < 30,
+            "green pixel was not desaturated: {:?}",
+            &data[3..6]
+        );
 
         // 设为 215°（蓝）且宽度 25° 时，蓝色保留而红色去色
         let blue_filter = ColorFilter::with_hue_config(ColorFilterPreset::CustomHue, 215.0, 25.0);
         let mut blue_data = vec![25, 110, 230, 220, 20, 35];
         blue_filter.apply_in_place(&mut blue_data);
-        assert!(blue_data[2] > blue_data[0] + 100, "blue pixel lost blue: {:?}", &blue_data[0..3]);
+        assert!(
+            blue_data[2] > blue_data[0] + 100,
+            "blue pixel lost blue: {:?}",
+            &blue_data[0..3]
+        );
         let red_chroma = (blue_data[3] as i32 - blue_data[4] as i32).abs();
-        assert!(red_chroma < 30, "red pixel was not desaturated: {:?}", &blue_data[3..6]);
+        assert!(
+            red_chroma < 30,
+            "red pixel was not desaturated: {:?}",
+            &blue_data[3..6]
+        );
     }
 
     #[test]
@@ -762,8 +782,16 @@ DOMAIN_MAX 1.0 1.0 1.0
         let mut px = vec![240, 128, 64];
         filter.apply_in_place(&mut px);
         assert!(px[0] <= 1, "R should be stripped to ~0, got {:?}", px);
-        assert!((px[1] as i32 - 128).abs() <= 2, "G should stay ~128, got {:?}", px);
-        assert!((px[2] as i32 - 64).abs() <= 2, "B should stay ~64, got {:?}", px);
+        assert!(
+            (px[1] as i32 - 128).abs() <= 2,
+            "G should stay ~128, got {:?}",
+            px
+        );
+        assert!(
+            (px[2] as i32 - 64).abs() <= 2,
+            "B should stay ~64, got {:?}",
+            px
+        );
     }
 
     #[test]

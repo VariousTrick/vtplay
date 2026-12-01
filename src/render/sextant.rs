@@ -2,8 +2,8 @@
 // 每个终端字符格编码 2x3 = 6 个实心子像素（Unicode 13.0 U+1FB00..U+1FB3B + 块字符），
 // 通过前景/背景双色聚类在无图形协议终端（VSCode/SSH/tmux）下实现比半块高 3 倍的实心分辨率
 use crate::error::Result;
-use crate::render::buffer::RgbFrame;
 use crate::render::Layout;
+use crate::render::buffer::RgbFrame;
 use std::fmt::Write as FmtWrite;
 use std::io::Write;
 
@@ -39,7 +39,10 @@ impl SextantRenderer {
 
         for cy in 0..cell_h {
             let row = start_row + cy;
-            let _ = write!(self.scratch_buf, "\x1b[{row};1H\x1b[2K\x1b[{row};{start_col}H");
+            let _ = write!(
+                self.scratch_buf,
+                "\x1b[{row};1H\x1b[2K\x1b[{row};{start_col}H"
+            );
 
             let py_base = cy * 3;
             let mut last_fg: Option<(u8, u8, u8)> = None;
@@ -96,12 +99,20 @@ impl SextantRenderer {
                 }
 
                 let bg = if b_cnt > 0 {
-                    ((br / b_cnt) as u8, (bg_sum / b_cnt) as u8, (bb / b_cnt) as u8)
+                    (
+                        (br / b_cnt) as u8,
+                        (bg_sum / b_cnt) as u8,
+                        (bb / b_cnt) as u8,
+                    )
                 } else {
                     (0, 0, 0)
                 };
                 let fg = if f_cnt > 0 {
-                    ((fr / f_cnt) as u8, (fg_sum / f_cnt) as u8, (fb / f_cnt) as u8)
+                    (
+                        (fr / f_cnt) as u8,
+                        (fg_sum / f_cnt) as u8,
+                        (fb / f_cnt) as u8,
+                    )
                 } else {
                     bg
                 };

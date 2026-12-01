@@ -6,19 +6,18 @@ use crate::tui::history::{HistoryItem, HistoryManager};
 use crate::tui::launcher_ui::draw_launcher_ui;
 use crate::tui::playlist::PlaylistEntry;
 use crate::tui::settings::{
-    is_video_file, parse_dropped_media_paths, scan_dir_videos, AppSettings,
+    AppSettings, is_video_file, parse_dropped_media_paths, scan_dir_videos,
 };
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use std::fs;
 use std::io::stdout;
 use std::path::{Path, PathBuf};
 
-/// 支持的常见媒体扩展名
+/// 支持的常见视频扩展名（仅视频，不收录纯音频）
 const MEDIA_EXTS: &[&str] = &[
-    "mp4", "mkv", "webm", "avi", "mov", "flv", "ts", "m4v", "wmv", "mp3", "flac", "wav", "aac",
-    "m4a", "ogg", "opus",
+    "mp4", "mkv", "webm", "avi", "mov", "flv", "ts", "m4v", "wmv",
 ];
 
 /// 启动目标定义（支持单文件与多选顺序队列）
@@ -82,6 +81,7 @@ pub(crate) struct DirEntryItem {
 pub struct Launcher {
     screen: LauncherScreen,
     settings: AppSettings,
+    status_msg: Option<String>,
 }
 
 impl Default for Launcher {
@@ -95,7 +95,12 @@ impl Launcher {
         Self {
             screen: LauncherScreen::MainMenu { selected: 0 },
             settings: AppSettings::load(),
+            status_msg: None,
         }
+    }
+
+    pub fn set_status_message(&mut self, msg: String) {
+        self.status_msg = Some(msg);
     }
 
     /// 运行 TUI 交互式启动器主事件循环
@@ -107,10 +112,13 @@ impl Launcher {
         terminal.clear()?;
 
         loop {
-            terminal.draw(|f| draw_launcher_ui(f, &self.screen, &self.settings))?;
+            terminal.draw(|f| {
+                draw_launcher_ui(f, &self.screen, &self.settings, self.status_msg.as_deref())
+            })?;
 
             match event::read()? {
                 Event::Key(key) => {
+                    self.status_msg = None;
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && key.code == KeyCode::Char('c')
                     {
@@ -135,7 +143,10 @@ impl Launcher {
                                 )
                             })
                             .collect();
-                        return Ok(Some(LaunchTarget { queue, start_idx: 0 }));
+                        return Ok(Some(LaunchTarget {
+                            queue,
+                            start_idx: 0,
+                        }));
                     }
                     if let LauncherScreen::NetworkInput { input, err_msg } = &mut self.screen {
                         let clean = text.trim();
@@ -152,68 +163,64 @@ impl Launcher {
 
     fn handle_key(&mut self, key: KeyEvent) -> Result<KeyOutcome> {
         match &mut self.screen {
-            LauncherScreen::MainMenu { selected } => {
-                match key.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(KeyOutcome::Quit),
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 4 } else { *selected - 1 };
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 5;
-                    }
-                    KeyCode::Char('a') => {
-                        self.settings.loop_mode = self.settings.loop_mode.next();
-                        self.settings.auto_next =
-                            self.settings.loop_mode != crate::tui::settings::LoopMode::StopAtEnd;
-                        let _ = self.settings.save();
-                    }
-                    KeyCode::Char('s') => {
-                        self.settings.auto_scan_dir = !self.settings.auto_scan_dir;
-                        let _ = self.settings.save();
-                    }
-                    KeyCode::Char('1') => return self.switch_screen(0),
-                    KeyCode::Char('2') => return self.switch_screen(1),
-                    KeyCode::Char('3') => return self.switch_screen(2),
-                    KeyCode::Char('4') => return self.switch_screen(3),
-                    KeyCode::Char('5') => return Ok(KeyOutcome::Quit),
-                    KeyCode::Enter | KeyCode::Char(' ') => {
-                        let cur = *selected;
-                        return self.switch_screen(cur);
-                    }
-                    _ => {}
+            LauncherScreen::MainMenu { selected } => match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(KeyOutcome::Quit),
+                KeyCode::Up | KeyCode::Char('k') => {
+                    *selected = if *selected == 0 { 4 } else { *selected - 1 };
                 }
-            }
-            LauncherScreen::NetworkInput { input, err_msg } => {
-                match key.code {
-                    KeyCode::Esc => {
-                        self.screen = LauncherScreen::MainMenu { selected: 0 };
-                    }
-                    KeyCode::Enter => {
-                        let trimmed = input.trim();
-                        if trimmed.is_empty() {
-                            *err_msg = Some("请输入有效的媒体流 URL 或文件路径".into());
-                        } else {
-                            return Ok(KeyOutcome::Launch(LaunchTarget::single(
-                                trimmed.to_string(),
-                                None,
-                            )));
-                        }
-                    }
-                    KeyCode::Backspace => {
-                        input.pop();
-                        *err_msg = None;
-                    }
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        input.clear();
-                        *err_msg = None;
-                    }
-                    KeyCode::Char(c) => {
-                        input.push(c);
-                        *err_msg = None;
-                    }
-                    _ => {}
+                KeyCode::Down | KeyCode::Char('j') => {
+                    *selected = (*selected + 1) % 5;
                 }
-            }
+                KeyCode::Char('a') => {
+                    self.settings.loop_mode = self.settings.loop_mode.next();
+                    self.settings.auto_next =
+                        self.settings.loop_mode != crate::tui::settings::LoopMode::StopAtEnd;
+                    let _ = self.settings.save();
+                }
+                KeyCode::Char('s') => {
+                    self.settings.auto_scan_dir = !self.settings.auto_scan_dir;
+                    let _ = self.settings.save();
+                }
+                KeyCode::Char('1') => return self.switch_screen(0),
+                KeyCode::Char('2') => return self.switch_screen(1),
+                KeyCode::Char('3') => return self.switch_screen(2),
+                KeyCode::Char('4') => return self.switch_screen(3),
+                KeyCode::Char('5') => return Ok(KeyOutcome::Quit),
+                KeyCode::Enter | KeyCode::Char(' ') => {
+                    let cur = *selected;
+                    return self.switch_screen(cur);
+                }
+                _ => {}
+            },
+            LauncherScreen::NetworkInput { input, err_msg } => match key.code {
+                KeyCode::Esc => {
+                    self.screen = LauncherScreen::MainMenu { selected: 0 };
+                }
+                KeyCode::Enter => {
+                    let trimmed = input.trim();
+                    if trimmed.is_empty() {
+                        *err_msg = Some("请输入有效的媒体流 URL 或文件路径".into());
+                    } else {
+                        return Ok(KeyOutcome::Launch(LaunchTarget::single(
+                            trimmed.to_string(),
+                            None,
+                        )));
+                    }
+                }
+                KeyCode::Backspace => {
+                    input.pop();
+                    *err_msg = None;
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    input.clear();
+                    *err_msg = None;
+                }
+                KeyCode::Char(c) => {
+                    input.push(c);
+                    *err_msg = None;
+                }
+                _ => {}
+            },
             LauncherScreen::FileBrowser {
                 current_dir,
                 entries,
@@ -228,7 +235,11 @@ impl Launcher {
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
                         if count > 0 {
-                            *selected = if *selected == 0 { count - 1 } else { *selected - 1 };
+                            *selected = if *selected == 0 {
+                                count - 1
+                            } else {
+                                *selected - 1
+                            };
                             if *selected < *scroll {
                                 *scroll = *selected;
                             } else if *selected >= *scroll + 12 {
@@ -250,7 +261,8 @@ impl Launcher {
                         if count > 0 && *selected < count {
                             let item = &entries[*selected];
                             if !item.is_dir {
-                                if let Some(pos) = staged_queue.iter().position(|p| p == &item.path) {
+                                if let Some(pos) = staged_queue.iter().position(|p| p == &item.path)
+                                {
                                     staged_queue.remove(pos);
                                 } else {
                                     staged_queue.push(item.path.clone());
@@ -292,9 +304,17 @@ impl Launcher {
                     KeyCode::Char('p') if !staged_queue.is_empty() => {
                         let queue = staged_queue
                             .iter()
-                            .map(|p| PlaylistEntry::from_path_or_url(p.to_string_lossy().to_string(), None))
+                            .map(|p| {
+                                PlaylistEntry::from_path_or_url(
+                                    p.to_string_lossy().to_string(),
+                                    None,
+                                )
+                            })
                             .collect();
-                        return Ok(KeyOutcome::Launch(LaunchTarget { queue, start_idx: 0 }));
+                        return Ok(KeyOutcome::Launch(LaunchTarget {
+                            queue,
+                            start_idx: 0,
+                        }));
                     }
                     KeyCode::Backspace | KeyCode::Left => {
                         if let Some(parent) = current_dir.parent() {
@@ -319,9 +339,17 @@ impl Launcher {
                             } else if !staged_queue.is_empty() {
                                 let queue = staged_queue
                                     .iter()
-                                    .map(|p| PlaylistEntry::from_path_or_url(p.to_string_lossy().to_string(), None))
+                                    .map(|p| {
+                                        PlaylistEntry::from_path_or_url(
+                                            p.to_string_lossy().to_string(),
+                                            None,
+                                        )
+                                    })
                                     .collect();
-                                return Ok(KeyOutcome::Launch(LaunchTarget { queue, start_idx: 0 }));
+                                return Ok(KeyOutcome::Launch(LaunchTarget {
+                                    queue,
+                                    start_idx: 0,
+                                }));
                             } else if self.settings.auto_scan_dir && is_video_file(&item.path) {
                                 let siblings = scan_dir_videos(current_dir);
                                 if siblings.is_empty() {
@@ -330,13 +358,16 @@ impl Launcher {
                                         None,
                                     )));
                                 }
-                                let start_idx = siblings
-                                    .iter()
-                                    .position(|p| p == &item.path)
-                                    .unwrap_or(0);
+                                let start_idx =
+                                    siblings.iter().position(|p| p == &item.path).unwrap_or(0);
                                 let queue = siblings
                                     .into_iter()
-                                    .map(|p| PlaylistEntry::from_path_or_url(p.to_string_lossy().to_string(), None))
+                                    .map(|p| {
+                                        PlaylistEntry::from_path_or_url(
+                                            p.to_string_lossy().to_string(),
+                                            None,
+                                        )
+                                    })
                                     .collect();
                                 return Ok(KeyOutcome::Launch(LaunchTarget { queue, start_idx }));
                             } else {
@@ -362,7 +393,11 @@ impl Launcher {
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
                         if count > 0 {
-                            *selected = if *selected == 0 { count - 1 } else { *selected - 1 };
+                            *selected = if *selected == 0 {
+                                count - 1
+                            } else {
+                                *selected - 1
+                            };
                             if *selected < *scroll {
                                 *scroll = *selected;
                             } else if *selected >= *scroll + 6 {
@@ -483,8 +518,10 @@ impl Launcher {
                                 self.settings.auto_scan_dir = !self.settings.auto_scan_dir;
                             }
                             2 => {
-                                self.settings.default_render_mode =
-                                    cycle_render_mode_setting(self.settings.default_render_mode, true);
+                                self.settings.default_render_mode = cycle_render_mode_setting(
+                                    self.settings.default_render_mode,
+                                    true,
+                                );
                             }
                             3 => {
                                 self.settings.hwdec = self.settings.hwdec.cycle(true);
@@ -504,7 +541,8 @@ impl Launcher {
                             7 => {
                                 self.settings.speed_step =
                                     ((self.settings.speed_step + 0.05) * 100.0).round() / 100.0;
-                                self.settings.speed_step = self.settings.speed_step.clamp(0.05, 1.0);
+                                self.settings.speed_step =
+                                    self.settings.speed_step.clamp(0.05, 1.0);
                             }
                             8 => {
                                 self.settings.osd_font_size =

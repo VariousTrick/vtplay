@@ -1,7 +1,7 @@
 // 持久化用户设置（config.toml / 键位映射 / 自动连播 / 扫描同目录）与收藏夹管理模块
 use crate::config::{HwdecMode, RenderMode};
 use crate::error::Result;
-use crate::tui::event::{format_action, parse_action, parse_key_combo, KeyMap};
+use crate::tui::event::{KeyMap, format_action, parse_action, parse_key_combo};
 use crate::tui::history::HistoryManager;
 use crate::tui::pixel_osd::OsdPosition;
 use std::fs;
@@ -24,16 +24,9 @@ pub fn is_video_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// 判断路径是否为支持的媒体文件（视频或音频）
+/// 判断路径是否为支持的视频文件（仅视频，不包含纯音频）
 pub fn is_media_file(path: &Path) -> bool {
-    if is_video_file(path) {
-        return true;
-    }
-    const AUDIO_EXTS: &[&str] = &["mp3", "flac", "wav", "aac", "m4a", "ogg", "opus"];
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    is_video_file(path)
 }
 
 /// 解析终端拖入 / Bracketed Paste 传入的一个或多个媒体路径（兼容引号、转义空格、file:// URI 与目录）
@@ -393,7 +386,10 @@ impl AppSettings {
         out.push_str(&format!("default_volume = {:.2}\n", self.default_volume));
         out.push_str(&format!("speed_step = {:.2}\n", self.speed_step));
         out.push_str(&format!("custom_hue_deg = {:.1}\n", self.custom_hue_deg));
-        out.push_str(&format!("custom_hue_width = {:.1}\n", self.custom_hue_width));
+        out.push_str(&format!(
+            "custom_hue_width = {:.1}\n",
+            self.custom_hue_width
+        ));
         out.push_str(&format!("default_lut = \"{}\"\n", self.default_lut));
         out.push_str(&format!("default_rotation = {}\n", self.default_rotation));
         out.push_str(&format!("default_flip_h = {}\n", self.default_flip_h));
@@ -802,7 +798,9 @@ fn strip_toml_comment(line: &str) -> &str {
 
 fn unquote_toml(s: &str) -> String {
     let t = s.trim();
-    if t.len() >= 2 && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\''))) {
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
         t[1..t.len() - 1].to_string()
     } else {
         t.to_string()
@@ -910,10 +908,12 @@ speed_step = 0.25
         assert_eq!(parsed.default_render_mode, RenderMode::Braille);
         assert!((parsed.default_volume - 0.80).abs() < 1e-4);
         assert!((parsed.speed_step - 0.25).abs() < 1e-4);
-        assert!(parsed
-            .config_warnings
-            .iter()
-            .any(|w| w.contains("键位冲突")));
+        assert!(
+            parsed
+                .config_warnings
+                .iter()
+                .any(|w| w.contains("键位冲突"))
+        );
         assert_eq!(
             parsed.keymap.resolve(crossterm::event::KeyEvent::new(
                 crossterm::event::KeyCode::Right,
@@ -944,8 +944,14 @@ speed_step = 0.25
             title: "a \"b\".mp4".into(),
         }];
         let mut out = String::from("[\n  {\n");
-        out.push_str(&format!("    \"url_or_path\": \"{}\",\n", escape_json(&items[0].url_or_path)));
-        out.push_str(&format!("    \"title\": \"{}\"\n", escape_json(&items[0].title)));
+        out.push_str(&format!(
+            "    \"url_or_path\": \"{}\",\n",
+            escape_json(&items[0].url_or_path)
+        ));
+        out.push_str(&format!(
+            "    \"title\": \"{}\"\n",
+            escape_json(&items[0].title)
+        ));
         out.push_str("  }\n]\n");
         let parsed = FavoritesManager::parse_json(&out);
         assert_eq!(parsed, items);
@@ -960,7 +966,11 @@ speed_step = 0.25
         let _ = fs::write(&f1, b"");
         let _ = fs::write(&f2, b"");
 
-        let raw = format!("'{}' file://{}", f1.display(), f2.to_string_lossy().replace(' ', "%20"));
+        let raw = format!(
+            "'{}' file://{}",
+            f1.display(),
+            f2.to_string_lossy().replace(' ', "%20")
+        );
         let parsed = parse_dropped_media_paths(&raw);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0], f1);

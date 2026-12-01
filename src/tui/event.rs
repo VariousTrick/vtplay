@@ -458,7 +458,10 @@ impl Default for KeyMap {
             (KeyCombo::new(Char('3')), PlayerAction::PlaylistTabSelect(2)),
             (KeyCombo::new(Enter), PlayerAction::PlaylistPlaySelected),
             (KeyCombo::new(Delete), PlayerAction::PlaylistRemoveSelected),
-            (KeyCombo::new(Backspace), PlayerAction::PlaylistRemoveSelected),
+            (
+                KeyCombo::new(Backspace),
+                PlayerAction::PlaylistRemoveSelected,
+            ),
             (KeyCombo::new(Char('f')), PlayerAction::ToggleFavorite),
             (KeyCombo::new(Char('a')), PlayerAction::ToggleAutoNext),
             (KeyCombo::new(Char('>')), PlayerAction::NextTrack),
@@ -511,10 +514,7 @@ impl KeyMap {
     /// 检测核心动作（退出 / 暂停）是否被完全覆盖导致无键可用
     pub fn check_core_bindings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
-        let has_quit = self
-            .bindings
-            .iter()
-            .any(|(_, a)| *a == PlayerAction::Quit);
+        let has_quit = self.bindings.iter().any(|(_, a)| *a == PlayerAction::Quit);
         if !has_quit {
             warnings.push("核心动作 \"quit\" (退出) 未绑定任何按键".to_string());
         }
@@ -615,7 +615,10 @@ pub fn parse_time_input(input: &str) -> Option<f64> {
     }
     let parts: Vec<&str> = s.split(':').collect();
     match parts.len() {
-        1 => parts[0].parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0),
+        1 => parts[0]
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0),
         2 => {
             let m = parts[0].parse::<u64>().ok()?;
             let sec = parts[1].parse::<f64>().ok()?;

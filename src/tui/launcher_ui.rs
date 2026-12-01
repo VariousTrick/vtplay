@@ -3,13 +3,11 @@ use crate::config::RenderMode;
 use crate::tui::history::HistoryItem;
 use crate::tui::launcher::{DirEntryItem, LauncherScreen};
 use crate::tui::settings::AppSettings;
+use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, BorderType, Borders, Cell, Paragraph, Row, Table, TableState, Wrap,
-};
-use ratatui::Frame;
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
 use std::path::{Path, PathBuf};
 
 const C_CYAN: Color = Color::Rgb(137, 220, 235);
@@ -23,7 +21,12 @@ const C_BORDER: Color = Color::Rgb(69, 71, 90);
 const C_SEL_BG: Color = Color::Rgb(28, 76, 112);
 
 /// 统一启动器主视图分发入口
-pub(crate) fn draw_launcher_ui(f: &mut Frame, screen: &LauncherScreen, settings: &AppSettings) {
+pub(crate) fn draw_launcher_ui(
+    f: &mut Frame,
+    screen: &LauncherScreen,
+    settings: &AppSettings,
+    status_msg: Option<&str>,
+) {
     match screen {
         LauncherScreen::MainMenu { selected } => {
             draw_main_menu(f, *selected, settings);
@@ -50,6 +53,20 @@ pub(crate) fn draw_launcher_ui(f: &mut Frame, screen: &LauncherScreen, settings:
             saved_notice,
         } => {
             draw_settings(f, *selected, *saved_notice, settings);
+        }
+    }
+
+    if let Some(msg) = status_msg {
+        let area = f.area();
+        if area.height > 1 {
+            let bar = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    format!(" [!] {msg}"),
+                    Style::default().fg(C_RED).add_modifier(Modifier::BOLD),
+                )),
+                bar,
+            );
         }
     }
 }
@@ -94,12 +111,30 @@ fn draw_main_menu(f: &mut Frame, selected: usize, settings: &AppSettings) {
 
     if show_logo {
         let logo_lines = vec![
-            Line::from(Span::styled("██╗   ██╗████████╗██████╗ ██╗      █████╗ ██╗   ██╗", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD))),
-            Line::from(Span::styled("██║   ██║╚══██╔══╝██╔══██╗██║     ██╔══██╗╚██╗ ██╔╝", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD))),
-            Line::from(Span::styled("██║   ██║   ██║   ██████╔╝██║     ███████║ ╚████╔╝ ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD))),
-            Line::from(Span::styled("╚██╗ ██╔╝   ██║   ██╔═══╝ ██║     ██╔══██║  ╚██╔╝  ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD))),
-            Line::from(Span::styled(" ╚████╔╝    ██║   ██║     ███████╗██║  ██║   ██║   ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD))),
-            Line::from(Span::styled("  ╚═══╝     ╚═╝   ╚═╝     ╚══════╝╚═╝  ╚═╝   ╚═╝   ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD))),
+            Line::from(Span::styled(
+                "██╗   ██╗████████╗██████╗ ██╗      █████╗ ██╗   ██╗",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "██║   ██║╚══██╔══╝██╔══██╗██║     ██╔══██╗╚██╗ ██╔╝",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "██║   ██║   ██║   ██████╔╝██║     ███████║ ╚████╔╝ ",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "╚██╗ ██╔╝   ██║   ██╔═══╝ ██║     ██╔══██║  ╚██╔╝  ",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                " ╚████╔╝    ██║   ██║     ███████╗██║  ██║   ██║   ",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                "  ╚═══╝     ╚═╝   ╚═╝     ╚══════╝╚═╝  ╚═╝   ╚═╝   ",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            )),
             Line::from(Span::styled(
                 concat!("vtplay v", env!("CARGO_PKG_VERSION"), "  •  终端媒体播放器"),
                 Style::default().fg(C_YELLOW),
@@ -111,8 +146,14 @@ fn draw_main_menu(f: &mut Frame, selected: usize, settings: &AppSettings) {
         );
     } else {
         let header = Paragraph::new(Line::from(vec![
-            Span::styled("▶ vtplay ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD)),
-            Span::styled(concat!("v", env!("CARGO_PKG_VERSION")), Style::default().fg(C_YELLOW)),
+            Span::styled(
+                "▶ vtplay ",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                concat!("v", env!("CARGO_PKG_VERSION")),
+                Style::default().fg(C_YELLOW),
+            ),
         ]))
         .alignment(Alignment::Center);
         f.render_widget(header, chunks[0]);
@@ -122,7 +163,10 @@ fn draw_main_menu(f: &mut Frame, selected: usize, settings: &AppSettings) {
         ("[1] 播放网络流媒体", "HTTP / HTTPS / RTSP / RTMP 直链"),
         ("[2] 浏览本地媒体文件", "目录选片与待播队列管理"),
         ("[3] 最近播放历史记录", "断点续播与历史管理"),
-        ("[4] 播放器设置与配置", "连播 / 渲染模式 / 音量 / config.toml"),
+        (
+            "[4] 播放器设置与配置",
+            "连播 / 渲染模式 / 音量 / config.toml",
+        ),
         ("[5] 退出播放器", "退出 vtplay"),
     ];
 
@@ -133,7 +177,11 @@ fn draw_main_menu(f: &mut Frame, selected: usize, settings: &AppSettings) {
             let prefix = if i == selected { "▸ " } else { "  " };
             Row::new(vec![
                 Cell::from(format!("{prefix}{title}")),
-                Cell::from(*desc).style(Style::default().fg(if i == selected { C_TEXT } else { C_MUTED })),
+                Cell::from(*desc).style(Style::default().fg(if i == selected {
+                    C_TEXT
+                } else {
+                    C_MUTED
+                })),
             ])
         })
         .collect();
@@ -155,9 +203,15 @@ fn draw_main_menu(f: &mut Frame, selected: usize, settings: &AppSettings) {
     let footer = Paragraph::new(vec![
         Line::from(vec![
             Span::styled("[a] 连播: ", Style::default().fg(C_MUTED)),
-            Span::styled(settings.loop_mode.display_name(), Style::default().fg(C_GREEN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                settings.loop_mode.display_name(),
+                Style::default().fg(C_GREEN).add_modifier(Modifier::BOLD),
+            ),
             Span::styled("   [s] 自动扫同目录: ", Style::default().fg(C_MUTED)),
-            Span::styled(auto_scan, Style::default().fg(C_GREEN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                auto_scan,
+                Style::default().fg(C_GREEN).add_modifier(Modifier::BOLD),
+            ),
         ]),
         Line::from(Span::styled(
             "[↑/↓ j/k] 选择   [Enter] 确认   [1-5] 直达   [q/Esc] 退出",
@@ -177,7 +231,10 @@ fn draw_network_input(f: &mut Frame, input: &str, err_msg: Option<&str>) {
         )),
         Line::from(""),
         Line::from(vec![
-            Span::styled("URL > ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "URL > ",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(format!("{input}_"), Style::default().fg(Color::White)),
         ]),
     ];
@@ -217,19 +274,22 @@ fn draw_file_browser(
     .split(area);
 
     let header = Paragraph::new(Line::from(vec![
-        Span::styled("本地媒体浏览器  ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            "本地媒体浏览器  ",
+            Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+        ),
         Span::styled("路径: ", Style::default().fg(C_MUTED)),
-        Span::styled(current_dir.to_string_lossy().to_string(), Style::default().fg(C_YELLOW)),
+        Span::styled(
+            current_dir.to_string_lossy().to_string(),
+            Style::default().fg(C_YELLOW),
+        ),
     ]));
     f.render_widget(header, root_chunks[0]);
 
     let dual_pane = root_chunks[1].width >= 76;
     if dual_pane {
-        let panes = Layout::horizontal([
-            Constraint::Percentage(58),
-            Constraint::Percentage(42),
-        ])
-        .split(root_chunks[1]);
+        let panes = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+            .split(root_chunks[1]);
         draw_file_table(f, panes[0], entries, selected, staged_queue);
         draw_queue_panel(f, panes[1], staged_queue);
     } else {
@@ -282,7 +342,9 @@ fn draw_file_table(
             };
 
             let name_style = if is_sel {
-                Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD)
             } else if queue_pos.is_some() {
                 Style::default().fg(C_GREEN)
             } else if item.is_dir {
@@ -291,11 +353,16 @@ fn draw_file_table(
                 Style::default().fg(C_TEXT)
             };
 
-            let size_cell = Cell::from(Line::from(item.size_str.clone()).alignment(Alignment::Right))
-                .style(Style::default().fg(if is_sel { C_YELLOW } else { C_MUTED }));
+            let size_cell =
+                Cell::from(Line::from(item.size_str.clone()).alignment(Alignment::Right))
+                    .style(Style::default().fg(if is_sel { C_YELLOW } else { C_MUTED }));
 
             Row::new(vec![
-                Cell::from(marker).style(Style::default().fg(if queue_pos.is_some() { C_GREEN } else { C_MUTED })),
+                Cell::from(marker).style(Style::default().fg(if queue_pos.is_some() {
+                    C_GREEN
+                } else {
+                    C_MUTED
+                })),
                 Cell::from(item.name.clone()).style(name_style),
                 size_cell,
             ])
@@ -342,10 +409,7 @@ fn draw_queue_panel(f: &mut Frame, area: Rect, staged_queue: &[PathBuf]) {
             .iter()
             .enumerate()
             .map(|(idx, p)| {
-                let fname = p
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("unknown");
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("unknown");
                 Row::new(vec![
                     Cell::from(format!("{:>2}.", idx + 1)).style(Style::default().fg(C_MUTED)),
                     Cell::from(fname.to_string()).style(Style::default().fg(C_GREEN)),
@@ -377,7 +441,10 @@ fn draw_history(f: &mut Frame, items: &[HistoryItem], selected: usize) {
 
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("最近播放历史记录  ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "最近播放历史记录  ",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            ),
             Span::styled("(按 Enter 断点续播)", Style::default().fg(C_MUTED)),
         ])),
         chunks[0],
@@ -399,7 +466,11 @@ fn draw_history(f: &mut Frame, items: &[HistoryItem], selected: usize) {
             .map(|(i, item)| {
                 let is_sel = i == selected;
                 let prefix = if is_sel { "▸" } else { " " };
-                let tag = if item.url_or_path.starts_with("http") { "[NET]" } else { "[FILE]" };
+                let tag = if item.url_or_path.starts_with("http") {
+                    "[NET]"
+                } else {
+                    "[FILE]"
+                };
                 let progress = format!(
                     "{}/{} ({:.0}%)",
                     HistoryItem::format_duration(item.last_pts),
@@ -464,7 +535,10 @@ fn draw_settings(f: &mut Frame, selected: usize, saved_notice: bool, settings: &
         .unwrap_or_else(|| "~/.config/vtplay/config.toml".to_string());
     f.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("播放器设置  ", Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "播放器设置  ",
+                Style::default().fg(C_CYAN).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(cfg_path, Style::default().fg(C_MUTED)),
         ])),
         chunks[0],
@@ -473,7 +547,7 @@ fn draw_settings(f: &mut Frame, selected: usize, saved_notice: bool, settings: &
     let mode_lbl = match settings.default_render_mode {
         RenderMode::Auto => "Auto (自动侦测)",
         RenderMode::Kitty => "Kitty (图形协议)",
-        RenderMode::Sixel => "Sixel (256色像素)",
+        RenderMode::Sixel => "Sixel (216色像素)",
         RenderMode::Sextant => "Sextant (2×3 六分块)",
         RenderMode::HalfBlock => "HalfBlock (真彩半块)",
         RenderMode::Braille => "Braille (2×4 盲文)",
@@ -482,18 +556,52 @@ fn draw_settings(f: &mut Frame, selected: usize, saved_notice: bool, settings: &
     let vol_pct = (settings.default_volume * 100.0).round() as u32;
 
     let items = [
-        ("列表循环模式", settings.loop_mode.display_name().to_string()),
-        ("单播自动扫同目录", if settings.auto_scan_dir { "开启" } else { "关闭" }.to_string()),
+        (
+            "列表循环模式",
+            settings.loop_mode.display_name().to_string(),
+        ),
+        (
+            "单播自动扫同目录",
+            if settings.auto_scan_dir {
+                "开启"
+            } else {
+                "关闭"
+            }
+            .to_string(),
+        ),
         ("默认视频渲染模式", mode_lbl.to_string()),
-        ("硬件解码 (--hwdec)", settings.hwdec.display_name().to_string()),
+        (
+            "硬件解码 (--hwdec)",
+            settings.hwdec.display_name().to_string(),
+        ),
         ("网络前向缓存 (←/→)", format!("{} MB", settings.cache_mb)),
-        ("视频回看缓存 (←/→)", format!("{} MB", settings.back_cache_mb)),
+        (
+            "视频回看缓存 (←/→)",
+            format!("{} MB", settings.back_cache_mb),
+        ),
         ("默认启动音量 (←/→)", format!("{vol_pct}%")),
         ("倍速步进 (←/→)", format!("{:.2}x", settings.speed_step)),
-        ("OSD 像素字号 (←/→)", format!("{:.0} px", settings.osd_font_size)),
-        ("OSD 气泡位置", settings.osd_position.display_name().to_string()),
-        ("快进显示底部进度条", if settings.osd_bar { "开启" } else { "关闭" }.to_string()),
-        ("气泡显示百分比", if settings.osd_seek_percent { "开启" } else { "关闭" }.to_string()),
+        (
+            "OSD 像素字号 (←/→)",
+            format!("{:.0} px", settings.osd_font_size),
+        ),
+        (
+            "OSD 气泡位置",
+            settings.osd_position.display_name().to_string(),
+        ),
+        (
+            "快进显示底部进度条",
+            if settings.osd_bar { "开启" } else { "关闭" }.to_string(),
+        ),
+        (
+            "气泡显示百分比",
+            if settings.osd_seek_percent {
+                "开启"
+            } else {
+                "关闭"
+            }
+            .to_string(),
+        ),
         ("保存配置到 config.toml", "按 Enter 写入".to_string()),
     ];
 
@@ -504,7 +612,11 @@ fn draw_settings(f: &mut Frame, selected: usize, saved_notice: bool, settings: &
             let prefix = if i == selected { "▸ " } else { "  " };
             Row::new(vec![
                 Cell::from(format!("{prefix}{label}")),
-                Cell::from(val.clone()).style(Style::default().fg(if i == selected { C_YELLOW } else { C_GREEN })),
+                Cell::from(val.clone()).style(Style::default().fg(if i == selected {
+                    C_YELLOW
+                } else {
+                    C_GREEN
+                })),
             ])
         })
         .collect();
@@ -523,7 +635,10 @@ fn draw_settings(f: &mut Frame, selected: usize, saved_notice: bool, settings: &
     f.render_stateful_widget(table, chunks[1], &mut state);
 
     let notice = if let Some(w) = settings.config_warnings.first() {
-        Line::from(Span::styled(format!("! {w}"), Style::default().fg(C_YELLOW)))
+        Line::from(Span::styled(
+            format!("! {w}"),
+            Style::default().fg(C_YELLOW),
+        ))
     } else if saved_notice {
         Line::from(Span::styled(
             "已保存至 config.toml（键位自定义可直接编辑 [keys] 段）",

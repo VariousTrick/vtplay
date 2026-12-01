@@ -1,11 +1,11 @@
 // FFmpeg 音频流解码与重采样模块
 use crate::error::{Result, VtplayError};
+use ffmpeg_next::Packet;
 use ffmpeg_next::channel_layout::ChannelLayout;
 use ffmpeg_next::codec::context::Context;
 use ffmpeg_next::format::Sample;
 use ffmpeg_next::software::resampling::Context as Resampler;
 use ffmpeg_next::util::frame::Audio as AudioFrame;
-use ffmpeg_next::Packet;
 
 /// 音频解码与重采样器
 pub struct AudioDecoder {
@@ -21,7 +21,11 @@ unsafe impl Send for AudioDecoder {}
 
 impl AudioDecoder {
     /// 初始化音频解码器并设定目标播放采样率（如 48000Hz 立体声）
-    pub fn new(stream: &ffmpeg_next::Stream, target_sample_rate: u32, target_channels: u16) -> Result<Self> {
+    pub fn new(
+        stream: &ffmpeg_next::Stream,
+        target_sample_rate: u32,
+        target_channels: u16,
+    ) -> Result<Self> {
         let codec_ctx = Context::from_parameters(stream.parameters())
             .map_err(|e| VtplayError::AudioError(format!("创建音频解码上下文失败: {e}")))?;
 
@@ -78,7 +82,10 @@ impl AudioDecoder {
     /// 将任意格式（如 AAC/MP3 各种采样率）重采样为目标格式
     fn resample_frame(&mut self, frame: &AudioFrame) -> Result<Vec<f32>> {
         if self.resampler.is_none() {
-            let out_layout = if self.target_channels == 1 {
+            let default_layout = ChannelLayout::default(self.target_channels as i32);
+            let out_layout = if default_layout.bits() != 0 {
+                default_layout
+            } else if self.target_channels == 1 {
                 ChannelLayout::MONO
             } else {
                 ChannelLayout::STEREO
@@ -105,7 +112,9 @@ impl AudioDecoder {
             .map_err(|e| VtplayError::AudioError(format!("音频重采样执行失败: {e}")))?;
 
         let raw_bytes = out_frame.data(0);
-        let samples = raw_bytes
+        let valid_bytes =
+            (out_frame.samples() * (self.target_channels as usize) * 4).min(raw_bytes.len());
+        let samples = raw_bytes[..valid_bytes]
             .chunks_exact(4)
             .map(|chunk| f32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
             .collect();

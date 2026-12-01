@@ -3,14 +3,14 @@ use crate::config::{Config, RenderMode};
 use crate::core::clock::{MasterClock, SyncDecision};
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, VtplayError};
-use crate::render::{buffer::RgbFrame, Layout, RenderEngine};
+use crate::render::{Layout, RenderEngine, buffer::RgbFrame};
 use crate::tui::{
-    drain_actions, drain_raw_keys, parse_time_input, pixel_osd::PixelFontRenderer, AppSettings,
-    FavoritesManager, HistoryManager,
-    LoopMode, OsdState, PlayerAction, PlaylistEntry, PlaylistState, PlaylistTab, TerminalGuard,
+    AppSettings, FavoritesManager, HistoryManager, LoopMode, OsdState, PlayerAction, PlaylistEntry,
+    PlaylistState, PlaylistTab, TerminalGuard, drain_actions, drain_raw_keys, parse_time_input,
+    pixel_osd::PixelFontRenderer,
 };
 use crossterm::terminal;
-use std::io::{stdout, BufWriter, Write};
+use std::io::{BufWriter, Write, stdout};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -35,6 +35,7 @@ pub struct App {
     ab_loop_b: Option<f64>,
     last_ab_jump_at: Option<Instant>,
     default_transform: crate::render::transform::VideoTransform,
+    auto_mode: bool,
 }
 
 impl App {
@@ -56,6 +57,10 @@ impl App {
     pub fn with_playlist(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) -> Self {
         let settings = AppSettings::load();
         let mut effective_config = config;
+        let auto_mode = effective_config
+            .render_mode
+            .unwrap_or(settings.default_render_mode)
+            == RenderMode::Auto;
         let eff_mode = effective_config.effective_render_mode(settings.default_render_mode);
         let eff_vol = effective_config.effective_volume(settings.default_volume);
         effective_config.render_mode = Some(eff_mode);
@@ -143,6 +148,7 @@ impl App {
             ab_loop_b: None,
             last_ab_jump_at: None,
             default_transform,
+            auto_mode,
         }
     }
 
@@ -159,10 +165,7 @@ impl App {
             self.playlist.queue.get(idx).cloned()
         } else {
             self.config.file.as_ref().map(|f| {
-                PlaylistEntry::from_path_or_url(
-                    f.to_string_lossy().to_string(),
-                    self.config.start,
-                )
+                PlaylistEntry::from_path_or_url(f.to_string_lossy().to_string(), self.config.start)
             })
         }
         .ok_or_else(|| VtplayError::FileNotFound(PathBuf::from("<未指定媒体目标>")))?;
@@ -191,11 +194,7 @@ impl App {
             self.osd_state.mode = RenderMode::HalfBlock;
             self.osd_state
                 .trigger_notice("当前终端不支持 Sixel，已自动回退为 HalfBlock 半块");
-        } else if self.config.render_mode.is_none()
-            && self.settings.default_render_mode == RenderMode::Auto
-            && !RenderEngine::supports_kitty()
-            && sixel_ok
-        {
+        } else if self.auto_mode && !RenderEngine::supports_kitty() && sixel_ok {
             self.render_engine.set_mode(RenderMode::Sixel);
             self.osd_state.mode = RenderMode::Sixel;
         }
@@ -220,10 +219,25 @@ impl App {
                     Some(self.default_transform.label())
                 };
             }
+            self.current_seek_gen = 0;
             self.pending_seek_snap = false;
 
             let (last_pts, duration, reached_eof) =
-                self.play_single_entry(&current_entry, &mut out_writer)?;
+                match self.play_single_entry(&current_entry, &mut out_writer) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        log::warn!("播放条目失败 ({}): {}", current_entry.url_or_path, err);
+                        if let Some((_, next_entry)) = self.playlist.step_track(1) {
+                            if next_entry.url_or_path != current_entry.url_or_path {
+                                self.osd_state
+                                    .trigger_notice(format!("[!] 跳过无法播放的文件: {err}"));
+                                current_entry = next_entry;
+                                continue;
+                            }
+                        }
+                        return Err(err);
+                    }
+                };
             last_result = (last_pts, duration);
             HistoryManager::record(&current_entry.url_or_path, last_pts, duration);
             self.playlist.refresh_caches();
@@ -243,14 +257,16 @@ impl App {
                 let next_target = match self.settings.loop_mode {
                     LoopMode::StopAtEnd => None,
                     LoopMode::Sequential => self.playlist.step_track(1).map(|(_, e)| e),
-                    LoopMode::LoopPlaylist => self.playlist.step_track(1).map(|(_, e)| e).or_else(|| {
-                        if self.playlist.queue.is_empty() {
-                            None
-                        } else {
-                            self.playlist.playing_idx = Some(0);
-                            self.playlist.queue.first().cloned()
-                        }
-                    }),
+                    LoopMode::LoopPlaylist => {
+                        self.playlist.step_track(1).map(|(_, e)| e).or_else(|| {
+                            if self.playlist.queue.is_empty() {
+                                None
+                            } else {
+                                self.playlist.playing_idx = Some(0);
+                                self.playlist.queue.first().cloned()
+                            }
+                        })
+                    }
                     LoopMode::LoopSingle => {
                         let mut replay = current_entry.clone();
                         replay.start_pts = None;
@@ -303,7 +319,7 @@ impl App {
         self.osd_state.source_height = pipeline.source_height();
         self.osd_state.decode_label = pipeline.decode_label();
 
-        let start_opt = entry.start_pts.or(self.config.start);
+        let start_opt = entry.start_pts;
         if let Some(start_secs) = start_opt {
             if start_secs > 0.0 {
                 let max_target = (duration - 0.5).max(0.0);
@@ -346,14 +362,14 @@ impl App {
         let mut last_transform = self.render_engine.transform();
         let mut last_diag_rows = diag_rows;
         let mut last_raw_frame: Option<RgbFrame> = None;
+        let mut last_paused_osd_draw = Instant::now() - Duration::from_secs(1);
         self.needs_paused_redraw = false;
         let mut final_pts = start_opt.unwrap_or(0.0);
         let mut reached_eof = false;
 
         while self.running && self.pending_switch.is_none() {
             // 1. 处理用户键盘事件
-            let mode_changed =
-                self.handle_input_events(&pipeline, path_str, out_writer)?;
+            let mode_changed = self.handle_input_events(&pipeline, path_str, out_writer)?;
             if !self.running || self.pending_switch.is_some() {
                 break;
             }
@@ -369,6 +385,11 @@ impl App {
                     _ => cur_term_h.saturating_sub(1 + diag_rows).max(1),
                 };
                 let transform_changed = self.render_engine.transform() != last_transform;
+                let mut paused_dirty = mode_changed
+                    || transform_changed
+                    || diag_rows != last_diag_rows
+                    || self.needs_paused_redraw
+                    || self.osd_state.active_popup.is_some();
                 if mode_changed
                     || transform_changed
                     || diag_rows != last_diag_rows
@@ -376,13 +397,17 @@ impl App {
                     || sidebar_w != last_sidebar_w
                     || cur_video_h != last_layout.term_h
                 {
+                    paused_dirty = true;
                     if transform_changed
                         || diag_rows != last_diag_rows
                         || sidebar_w != last_sidebar_w
                         || cur_term_w != last_term_w
                         || cur_video_h != last_layout.term_h
                     {
-                        write!(out_writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        write!(
+                            out_writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
                         self.osd_state.invalidate_kitty_layers();
                     }
                     last_transform = self.render_engine.transform();
@@ -412,55 +437,67 @@ impl App {
                             self.needs_paused_redraw = false;
                             self.clock.seek_to(frame.pts);
                             self.osd_state.current_secs = frame.pts;
-                            last_raw_frame = Some(frame.clone());
-                            self.render_engine
-                                .render_frame(&mut frame, &last_layout, out_writer)?;
+                            Self::save_raw_frame(&mut last_raw_frame, &frame);
+                            self.render_engine.render_frame(
+                                &mut frame,
+                                &last_layout,
+                                out_writer,
+                            )?;
                         }
                     }
                 } else if self.needs_paused_redraw {
                     self.needs_paused_redraw = false;
                     if let Some(ref raw) = last_raw_frame {
-                        let mut frame_copy = if raw.width != last_target_w || raw.height != last_target_h {
-                            resize_rgb_bilinear(raw, last_target_w, last_target_h)
-                        } else {
-                            raw.clone()
-                        };
-                        self.render_engine
-                            .render_frame(&mut frame_copy, &last_layout, out_writer)?;
+                        let mut frame_copy =
+                            if raw.width != last_target_w || raw.height != last_target_h {
+                                resize_rgb_bilinear(raw, last_target_w, last_target_h)
+                            } else {
+                                raw.clone()
+                            };
+                        self.render_engine.render_frame(
+                            &mut frame_copy,
+                            &last_layout,
+                            out_writer,
+                        )?;
                     }
                 }
-                let current_pts = pipeline
-                    .current_audio_pts()
-                    .unwrap_or_else(|| self.clock.current_time());
-                self.render_osd(avail_w, cur_term_h, current_pts, &pipeline, out_writer)?;
-                if self.playlist.visible {
-                    let sb = self.playlist.render_sidebar(
-                        cur_term_w,
-                        cur_term_h,
-                        path_str,
-                        &self.settings,
-                    );
-                    out_writer.write_all(sb.as_bytes())?;
+                let should_draw_paused_osd =
+                    paused_dirty || last_paused_osd_draw.elapsed() >= Duration::from_millis(150);
+                if should_draw_paused_osd {
+                    last_paused_osd_draw = Instant::now();
+                    let current_pts = pipeline
+                        .current_audio_pts()
+                        .unwrap_or_else(|| self.clock.current_time());
+                    self.render_osd(avail_w, cur_term_h, current_pts, &pipeline, out_writer)?;
+                    if self.playlist.visible {
+                        let sb = self.playlist.render_sidebar(
+                            cur_term_w,
+                            cur_term_h,
+                            path_str,
+                            &self.settings,
+                        );
+                        out_writer.write_all(sb.as_bytes())?;
+                    }
+                    if self.osd_state.show_help {
+                        let help_rows = self.settings.keymap.help_rows();
+                        let help_str =
+                            OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
+                        out_writer.write_all(help_str.as_bytes())?;
+                    }
+                    if self.osd_state.show_lut_menu {
+                        let (items, active_idx) = self.render_engine.lut_list_items();
+                        let lut_str = OsdState::render_lut_overlay(
+                            avail_w,
+                            cur_term_h,
+                            &items,
+                            active_idx,
+                            self.osd_state.lut_cursor,
+                        );
+                        out_writer.write_all(lut_str.as_bytes())?;
+                    }
+                    out_writer.flush()?;
                 }
-                if self.osd_state.show_help {
-                    let help_rows = self.settings.keymap.help_rows();
-                    let help_str =
-                        OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
-                    out_writer.write_all(help_str.as_bytes())?;
-                }
-                if self.osd_state.show_lut_menu {
-                    let (items, active_idx) = self.render_engine.lut_list_items();
-                    let lut_str = OsdState::render_lut_overlay(
-                        avail_w,
-                        cur_term_h,
-                        &items,
-                        active_idx,
-                        self.osd_state.lut_cursor,
-                    );
-                    out_writer.write_all(lut_str.as_bytes())?;
-                }
-                out_writer.flush()?;
-                thread::sleep(Duration::from_millis(16));
+                thread::sleep(Duration::from_millis(25));
                 continue;
             }
 
@@ -487,7 +524,10 @@ impl App {
                     || cur_term_w != last_term_w
                     || cur_video_h != last_layout.term_h
                 {
-                    write!(out_writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                    write!(
+                        out_writer,
+                        "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                    )?;
                     self.osd_state.invalidate_kitty_layers();
                 }
                 last_transform = self.render_engine.transform();
@@ -508,7 +548,9 @@ impl App {
             }
 
             // 4. 从后台有界队列提取预解码成品帧（超时 15ms，绝不阻塞 UI）
-            let Some((frame_gen, mut frame)) = pipeline.pop_video_frame_timeout(Duration::from_millis(15)) else {
+            let Some((frame_gen, mut frame)) =
+                pipeline.pop_video_frame_timeout(Duration::from_millis(15))
+            else {
                 let is_seeking = self
                     .last_seek_at
                     .map_or(false, |t| t.elapsed() < Duration::from_millis(600));
@@ -531,7 +573,7 @@ impl App {
                 self.osd_state.current_secs = frame.pts;
 
                 self.clock.record_rendered_frame();
-                last_raw_frame = Some(frame.clone());
+                Self::save_raw_frame(&mut last_raw_frame, &frame);
                 self.render_engine
                     .render_frame(&mut frame, &last_layout, out_writer)?;
 
@@ -547,8 +589,7 @@ impl App {
                 }
                 if self.osd_state.show_help {
                     let help_rows = self.settings.keymap.help_rows();
-                    let help_str =
-                        OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
+                    let help_str = OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
                     out_writer.write_all(help_str.as_bytes())?;
                 }
                 if self.osd_state.show_lut_menu {
@@ -587,16 +628,21 @@ impl App {
                             let (cw, ch) = terminal::size().unwrap_or((120, 40));
                             let sw = self.playlist.sidebar_width(cw);
                             let aw = cw.saturating_sub(sw).max(20);
+                            let dr = self.non_kitty_diag_rows();
                             let cvh = match self.render_engine.current_mode() {
                                 RenderMode::Kitty => ch,
-                                _ => ch.saturating_sub(1).max(1),
+                                _ => ch.saturating_sub(1 + dr).max(1),
                             };
-                            let (nl, ntw, nth) = self.calculate_contain_layout(
+                            let (mut nl, ntw, nth) = self.calculate_contain_layout(
                                 pipeline.source_width(),
                                 pipeline.source_height(),
                                 aw,
                                 cvh,
                             );
+                            nl.pad_y += dr;
+                            last_diag_rows = dr;
+                            last_term_w = cw;
+                            last_sidebar_w = sw;
                             last_layout = nl;
                             last_target_w = ntw;
                             last_target_h = nth;
@@ -611,7 +657,9 @@ impl App {
                         }
                         let rem = deadline.saturating_duration_since(Instant::now());
                         if rem > Duration::from_millis(4) {
-                            thread::sleep((rem - Duration::from_millis(2)).min(Duration::from_millis(10)));
+                            thread::sleep(
+                                (rem - Duration::from_millis(2)).min(Duration::from_millis(10)),
+                            );
                         } else if rem > Duration::from_micros(500) {
                             thread::yield_now();
                         }
@@ -630,7 +678,7 @@ impl App {
             self.clock.record_rendered_frame();
 
             // 6. 渲染视频图像、OSD 状态栏与右侧播放列表侧边栏
-            last_raw_frame = Some(frame.clone());
+            Self::save_raw_frame(&mut last_raw_frame, &frame);
             self.render_engine
                 .render_frame(&mut frame, &last_layout, out_writer)?;
 
@@ -653,12 +701,9 @@ impl App {
             }
             self.render_osd(avail_w, cur_term_h, current_pts, &pipeline, out_writer)?;
             if self.playlist.visible {
-                let sb = self.playlist.render_sidebar(
-                    cur_term_w,
-                    cur_term_h,
-                    path_str,
-                    &self.settings,
-                );
+                let sb =
+                    self.playlist
+                        .render_sidebar(cur_term_w, cur_term_h, path_str, &self.settings);
                 out_writer.write_all(sb.as_bytes())?;
             }
             if self.osd_state.show_help {
@@ -693,7 +738,9 @@ impl App {
                             crossterm::event::KeyCode::Char('q')
                                 | crossterm::event::KeyCode::Char('Q')
                         ) || (key.code == crossterm::event::KeyCode::Char('c')
-                            && key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL))
+                            && key
+                                .modifiers
+                                .contains(crossterm::event::KeyModifiers::CONTROL))
                         {
                             self.running = false;
                             break;
@@ -704,6 +751,18 @@ impl App {
         }
 
         Ok((final_pts, duration, reached_eof))
+    }
+
+    fn save_raw_frame(dst: &mut Option<RgbFrame>, src: &RgbFrame) {
+        if let Some(existing) = dst.as_mut() {
+            existing.width = src.width;
+            existing.height = src.height;
+            existing.pts = src.pts;
+            existing.data.clear();
+            existing.data.extend_from_slice(&src.data);
+        } else {
+            *dst = Some(src.clone());
+        }
     }
 
     fn non_kitty_diag_rows(&self) -> u16 {
@@ -875,7 +934,9 @@ impl App {
             // 画面超前音频超过 3ms：按倍速换算真实墙钟等待时长，绝不放任倍速脱缰
             if diff > 0.003 {
                 let wall_wait = diff / self.speed.max(0.25);
-                return SyncDecision::Wait(Duration::from_secs_f64(wall_wait).min(Duration::from_millis(500)));
+                return SyncDecision::Wait(
+                    Duration::from_secs_f64(wall_wait).min(Duration::from_millis(500)),
+                );
             }
             // 准时渲染
             SyncDecision::Render
@@ -905,7 +966,10 @@ impl App {
                         self.osd_state.show_lut_menu = false;
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
-                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
                         writer.flush()?;
                         break;
                     }
@@ -927,7 +991,10 @@ impl App {
                         let idx = self.osd_state.lut_cursor;
                         self.osd_state.show_lut_menu = false;
                         self.osd_state.invalidate_kitty_layers();
-                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
                         writer.flush()?;
                         match self.render_engine.select_filter_index(idx) {
                             Ok((label, hue, is_original)) => {
@@ -1000,7 +1067,8 @@ impl App {
             return Ok(false);
         }
 
-        let (actions, dropped_paths) = drain_actions(Duration::from_millis(1), &self.settings.keymap)?;
+        let (actions, dropped_paths) =
+            drain_actions(Duration::from_millis(1), &self.settings.keymap)?;
 
         if !dropped_paths.is_empty() {
             let count = dropped_paths.len();
@@ -1031,7 +1099,10 @@ impl App {
                         self.osd_state.show_help = false;
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
-                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
                         writer.flush()?;
                     } else if self.osd_state.show_stats {
                         self.osd_state.show_stats = false;
@@ -1160,7 +1231,9 @@ impl App {
                     pipeline.switch_hwdec(next_mode, cur_pts, self.current_seek_gen);
                     let notice = match (next_mode, self.config.cli_hwdec_override, saved_ok) {
                         (crate::config::HwdecMode::No, false, true) => "解码切换: S/W (已记住偏好)",
-                        (crate::config::HwdecMode::No, false, false) => "解码切换: S/W (保存配置失败，仅本次生效)",
+                        (crate::config::HwdecMode::No, false, false) => {
+                            "解码切换: S/W (保存配置失败，仅本次生效)"
+                        }
                         (crate::config::HwdecMode::No, true, _) => "解码切换: S/W (仅本次临时生效)",
                         (_, false, true) => "解码切换: H/W 自动 (已记住偏好)",
                         (_, false, false) => "解码切换: H/W 自动 (保存配置失败，仅本次生效)",
@@ -1203,7 +1276,10 @@ impl App {
                     } else {
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
-                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
                         writer.flush()?;
                     }
                 }
@@ -1260,7 +1336,10 @@ impl App {
                     if !self.osd_state.show_help {
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
-                        write!(writer, "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J")?;
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
                         writer.flush()?;
                     }
                 }
@@ -1379,7 +1458,10 @@ impl App {
                     self.clock.seek_to(target);
                     let hit_cache = pipeline.seek(target, self.current_seek_gen, current);
                     if hit_cache {
-                        log::info!("跳转命中双向内存缓存（前向/后向免断流），执行零延迟纯内存跳转至 {:.2}s", target);
+                        log::info!(
+                            "跳转命中双向内存缓存（前向/后向免断流），执行零延迟纯内存跳转至 {:.2}s",
+                            target
+                        );
                     }
                 }
                 PlayerAction::None => {}

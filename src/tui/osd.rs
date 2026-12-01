@@ -12,24 +12,24 @@ const KITTY_TOAST_ID: u32 = 9002;
 
 // 极简深色背景与 TrueColor 调色盘 (Catppuccin / Tokyo Night 配色体系)
 pub const C_RESET: &str = "\x1b[0m";
-pub const C_BAR_BG: &str = "\x1b[48;2;18;20;26m";     // 统一下底栏深色背景 (#12141a)
-pub const C_BADGE_BG: &str = "\x1b[48;2;32;36;48m";   // 徽章微高亮背景 (#202430)
+pub const C_BAR_BG: &str = "\x1b[48;2;18;20;26m"; // 统一下底栏深色背景 (#12141a)
+pub const C_BADGE_BG: &str = "\x1b[48;2;32;36;48m"; // 徽章微高亮背景 (#202430)
 
 // 文字与高亮
 pub const C_TEXT_MAIN: &str = "\x1b[1;38;2;230;235;245m"; // 高亮纯白主文字 (#e6ebf5)
 pub const C_TEXT_MUTED: &str = "\x1b[38;2;140;145;165m"; // 优雅中灰副文字 (#8c91a5)
-pub const C_TEXT_DIM: &str = "\x1b[38;2;85;90;110m";     // 暗灰分割与未激活轨道 (#555a6e)
+pub const C_TEXT_DIM: &str = "\x1b[38;2;85;90;110m"; // 暗灰分割与未激活轨道 (#555a6e)
 
 // 功能主题色
-pub const C_CYAN: &str = "\x1b[1;38;2;137;220;235m";     // 冰青 (vtplay 标志 / 播放进度)
-pub const C_GREEN: &str = "\x1b[1;38;2;166;227;161m";    // 薄荷绿 (高帧率 / 恢复 / 音量正常)
-pub const C_YELLOW: &str = "\x1b[1;38;2;249;226;175m";   // 暖金 (暂停指示)
-pub const C_PEACH: &str = "\x1b[1;38;2;250;179;135m";    // 蜜桃橙 (音量调节 / 拖拽)
-pub const C_RED: &str = "\x1b[1;38;2;243;139;168m";      // 柔粉红 (静音 / 丢帧 / 快退)
-pub const C_PURPLE: &str = "\x1b[1;38;2;180;190;254m";   // 薰衣草紫 (渲染引擎)
+pub const C_CYAN: &str = "\x1b[1;38;2;137;220;235m"; // 冰青 (vtplay 标志 / 播放进度)
+pub const C_GREEN: &str = "\x1b[1;38;2;166;227;161m"; // 薄荷绿 (高帧率 / 恢复 / 音量正常)
+pub const C_YELLOW: &str = "\x1b[1;38;2;249;226;175m"; // 暖金 (暂停指示)
+pub const C_PEACH: &str = "\x1b[1;38;2;250;179;135m"; // 蜜桃橙 (音量调节 / 拖拽)
+pub const C_RED: &str = "\x1b[1;38;2;243;139;168m"; // 柔粉红 (静音 / 丢帧 / 快退)
+pub const C_PURPLE: &str = "\x1b[1;38;2;180;190;254m"; // 薰衣草紫 (渲染引擎)
 
-pub const C_DOT: &str = "\x1b[1;38;2;255;255;255m";     // 进度条白色圆点游标
-pub const C_BUFFERED: &str = "\x1b[38;2;90;140;175m";   // 次级中亮蓝灰，已缓冲区间 (#5a8caf)
+pub const C_DOT: &str = "\x1b[1;38;2;255;255;255m"; // 进度条白色圆点游标
+pub const C_BUFFERED: &str = "\x1b[38;2;90;140;175m"; // 次级中亮蓝灰，已缓冲区间 (#5a8caf)
 
 /// 瞬态浮层动作类型
 #[derive(Debug, Clone, PartialEq)]
@@ -39,14 +39,8 @@ pub enum OsdPopupKind {
     Mute { muted: bool },
     Resume,
     Mode(RenderMode),
-    Filter {
-        label: String,
-        hue_deg: Option<u16>,
-    },
-    AbLoop {
-        a: Option<f64>,
-        b: Option<f64>,
-    },
+    Filter { label: String, hue_deg: Option<u16> },
+    AbLoop { a: Option<f64>, b: Option<f64> },
     Speed(f64),
     Notice(String),
 }
@@ -246,7 +240,10 @@ impl OsdState {
     pub fn trigger_pause(&mut self, paused: bool) {
         if paused {
             // 暂停状态直接由底部时间轴呈现，不再覆盖右上角 Toast
-            if matches!(self.active_popup.as_ref().map(|p| &p.kind), Some(OsdPopupKind::Resume)) {
+            if matches!(
+                self.active_popup.as_ref().map(|p| &p.kind),
+                Some(OsdPopupKind::Resume)
+            ) {
                 self.active_popup = None;
             }
         } else {
@@ -346,8 +343,10 @@ impl OsdState {
 
         let active_toast = self.active_popup.as_ref().map(|p| p.kind.clone());
         let is_seek = matches!(active_toast, Some(OsdPopupKind::Seek { .. }));
-        let show_bottom =
-            self.goto_input.is_some() || self.show_bottom_bar || self.paused || (self.osd_bar && is_seek);
+        let show_bottom = self.goto_input.is_some()
+            || self.show_bottom_bar
+            || self.paused
+            || (self.osd_bar && is_seek);
 
         // 2. 无任何通道需要显示：若上一帧可见则发出精准擦除序列并清理 Kitty 图层
         if !show_bottom && active_toast.is_none() && !self.show_stats {
@@ -571,10 +570,12 @@ impl OsdState {
             String::new()
         };
 
-        let left_text = format!(" {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {C_TEXT_DIM}({pct}%){C_RESET} ");
+        let left_text = format!(
+            " {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {C_TEXT_DIM}({pct}%){C_RESET} "
+        );
         let right_text = format!(
-            " {C_GREEN}{:.1} FPS{C_RESET} {C_TEXT_DIM}│{C_RESET} {C_PURPLE}{mode_desc}{C_RESET} {C_TEXT_DIM}│{C_RESET} {C_TEXT_MUTED}S/W{C_RESET}{filter_str}{speed_str} {C_TEXT_DIM}│{C_RESET} {vol_str} ",
-            self.fps
+            " {C_GREEN}{:.1} FPS{C_RESET} {C_TEXT_DIM}│{C_RESET} {C_PURPLE}{mode_desc}{C_RESET} {C_TEXT_DIM}│{C_RESET} {C_TEXT_MUTED}{}{C_RESET}{filter_str}{speed_str} {C_TEXT_DIM}│{C_RESET} {vol_str} ",
+            self.fps, self.decode_label
         );
         let needed_len = visible_len(&left_text) + visible_len(&right_text) + 2;
 
@@ -596,7 +597,10 @@ impl OsdState {
             out.push_str(&left_text);
             out.push_str(&right_text);
         } else {
-            let _ = write!(out, " {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {vol_str} ");
+            let _ = write!(
+                out,
+                " {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot} {vol_str} "
+            );
         }
     }
 
@@ -610,7 +614,7 @@ impl OsdState {
                     "Kitty (Base64)"
                 }
             }
-            RenderMode::Sixel => "Sixel (256色)",
+            RenderMode::Sixel => "Sixel (216色)",
             RenderMode::Sextant => "Sextant (2×3)",
             RenderMode::HalfBlock => "HalfBlock",
             RenderMode::Braille => "Braille (2×4)",
@@ -629,7 +633,10 @@ impl OsdState {
 
         let lines = [
             format!("File: {file_name}"),
-            format!("Pos: {cur} / {tot}   Cache: {:.1}s ({mb:.1} MiB)", self.buffered_secs),
+            format!(
+                "Pos: {cur} / {tot}   Cache: {:.1}s ({mb:.1} MiB)",
+                self.buffered_secs
+            ),
             format!(
                 "Display: {mode_desc}   FPS: {:.1}   Dropped: {}",
                 self.fps, self.dropped_frames
@@ -657,10 +664,7 @@ impl OsdState {
                 break;
             }
             let padded = pad_to_width(&format!(" {line}"), max_w);
-            let _ = write!(
-                out,
-                "\x1b[{row};1H{C_BAR_BG}{C_TEXT_MAIN}{padded}{C_RESET}"
-            );
+            let _ = write!(out, "\x1b[{row};1H{C_BAR_BG}{C_TEXT_MAIN}{padded}{C_RESET}");
             rendered += 1;
         }
         rendered
@@ -699,10 +703,7 @@ impl OsdState {
             extra_len += visible_len(&tag);
             extra.push_str(&tag);
         } else if let Some(a) = self.ab_loop.0 {
-            let tag = format!(
-                " {C_YELLOW}[A:{}]{C_RESET}",
-                format_duration(a)
-            );
+            let tag = format!(" {C_YELLOW}[A:{}]{C_RESET}", format_duration(a));
             extra_len += visible_len(&tag);
             extra.push_str(&tag);
         }
@@ -714,13 +715,17 @@ impl OsdState {
 
         let (left, left_visible_len, rail_color) = if self.paused {
             (
-                format!(" {c_pause}|| PAUSED{C_RESET}  {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot}{C_RESET}  "),
+                format!(
+                    " {c_pause}|| PAUSED{C_RESET}  {c_text}{cur}{C_TEXT_DIM}/{C_TEXT_MUTED}{tot}{C_RESET}  "
+                ),
                 10 + 2 + cur.len() + 1 + tot.len() + 2,
                 c_pause.as_str(),
             )
         } else {
             (
-                format!(" {c_prog}{cur}{C_RESET} {C_TEXT_DIM}/{C_RESET} {C_TEXT_MUTED}{tot}{C_RESET}  "),
+                format!(
+                    " {c_prog}{cur}{C_RESET} {C_TEXT_DIM}/{C_RESET} {C_TEXT_MUTED}{tot}{C_RESET}  "
+                ),
                 1 + cur.len() + 3 + tot.len() + 2,
                 c_prog.as_str(),
             )
@@ -750,13 +755,16 @@ impl OsdState {
 
     /// 生成纯文本 Toast 内容与 RGB 配色（默认纯净白色，可在 [colors] 自定义，无任何黑底框）
     fn toast_plain_and_color(&self, kind: OsdPopupKind) -> (String, [u8; 3]) {
-        let default_toast = ColorTheme::parse_hex_rgb(&self.colors.toast).unwrap_or([230, 235, 245]);
+        let default_toast =
+            ColorTheme::parse_hex_rgb(&self.colors.toast).unwrap_or([230, 235, 245]);
         let text = match kind {
             OsdPopupKind::Seek { delta_secs } => {
                 let cur = format_duration(self.current_secs);
                 let sign = if delta_secs >= 0 { ">> +" } else { "<< " };
                 if self.osd_seek_percent && self.total_secs > 0.0 {
-                    let pct = ((self.current_secs / self.total_secs) * 100.0).clamp(0.0, 100.0).round() as u32;
+                    let pct = ((self.current_secs / self.total_secs) * 100.0)
+                        .clamp(0.0, 100.0)
+                        .round() as u32;
                     format!("{sign}{delta_secs}s  {cur} ({pct}%)")
                 } else {
                     format!("{sign}{delta_secs}s  {cur}")
@@ -889,7 +897,13 @@ impl OsdState {
             let prefix = if is_cursor { ">" } else { " " };
             let mark = if is_active { "*" } else { " " };
             let bg = if is_cursor { C_BADGE_BG } else { C_BAR_BG };
-            let fg = if is_active { C_GREEN } else if is_cursor { C_YELLOW } else { C_TEXT_MAIN };
+            let fg = if is_active {
+                C_GREEN
+            } else if is_cursor {
+                C_YELLOW
+            } else {
+                C_TEXT_MAIN
+            };
             let line = format!("{prefix} {mark} {item}");
             let padded = pad_to_width(&line, box_w.saturating_sub(2));
             let _ = write!(out, "\x1b[{row_y};{start_col}H{bg}{fg} {padded} {C_RESET}");
@@ -1056,7 +1070,9 @@ mod tests {
         assert!(!state.show_stats);
 
         // 关闭后的首帧必须返回整行彻底擦除指令并转为隐藏状态
-        let clear_hud = state.render(100, 30).expect("Clear HUD command should be returned on close");
+        let clear_hud = state
+            .render(100, 30)
+            .expect("Clear HUD command should be returned on close");
         assert!(clear_hud.contains("\x1b[2K"));
         assert!(!state.is_visible);
 
@@ -1066,15 +1082,24 @@ mod tests {
         // 8. 验证所有 HUD 绝对不含换行符（防止终端意外卷屏）
         state.toggle_bottom_bar();
         let s = state.render(100, 30).unwrap();
-        assert!(!s.contains('\n') && !s.contains('\r'), "OSD HUD must never contain newlines");
+        assert!(
+            !s.contains('\n') && !s.contains('\r'),
+            "OSD HUD must never contain newlines"
+        );
 
         state.trigger_seek(5);
         let s = state.render(100, 30).unwrap();
-        assert!(!s.contains('\n') && !s.contains('\r'), "Seek HUD must never contain newlines");
+        assert!(
+            !s.contains('\n') && !s.contains('\r'),
+            "Seek HUD must never contain newlines"
+        );
 
         state.trigger_mute(true);
         let s = state.render(100, 30).unwrap();
-        assert!(!s.contains('\n') && !s.contains('\r'), "Mute HUD must never contain newlines");
+        assert!(
+            !s.contains('\n') && !s.contains('\r'),
+            "Mute HUD must never contain newlines"
+        );
     }
 
     #[test]
@@ -1090,7 +1115,9 @@ mod tests {
         }
 
         // 过期后的第一帧必须发出清屏指令
-        let clear = state.render(80, 24).expect("Must return clear command on popup expiration");
+        let clear = state
+            .render(80, 24)
+            .expect("Must return clear command on popup expiration");
         assert!(clear.contains("\x1b[2K"));
         assert!(!state.is_visible);
 

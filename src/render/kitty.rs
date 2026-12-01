@@ -1,7 +1,7 @@
 // Kitty 终端图形协议渲染器（支持 POSIX 共享内存 t=s 零拷贝直刷 + 启动 a=q 自动探测 + Base64 无缝回退）
 use crate::error::Result;
-use crate::render::buffer::RgbFrame;
 use crate::render::Layout;
+use crate::render::buffer::RgbFrame;
 use std::ffi::CString;
 use std::io::Write;
 use std::ptr;
@@ -59,7 +59,11 @@ impl KittyRenderer {
         self.shm_supported = supported;
         log::info!(
             "Kitty 共享内存 (t=s) 探测结果: {}",
-            if supported { "支持 (已启用零拷贝)" } else { "不支持 (使用 Base64 回退)" }
+            if supported {
+                "支持 (已启用零拷贝)"
+            } else {
+                "不支持 (使用 Base64 回退)"
+            }
         );
         supported
     }
@@ -75,7 +79,11 @@ impl KittyRenderer {
         layout: &Layout,
         writer: &mut W,
     ) -> Result<()> {
-        if frame.width == 0 || frame.height == 0 || layout.render_cols == 0 || layout.render_rows == 0 {
+        if frame.width == 0
+            || frame.height == 0
+            || layout.render_cols == 0
+            || layout.render_rows == 0
+        {
             return Ok(());
         }
 
@@ -260,7 +268,13 @@ fn poll_kitty_query_ok(query_id: u32, timeout: Duration) -> bool {
             continue;
         }
         let mut buf = [0u8; 128];
-        let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        let n = unsafe {
+            libc::read(
+                libc::STDIN_FILENO,
+                buf.as_mut_ptr() as *mut libc::c_void,
+                buf.len(),
+            )
+        };
         if n <= 0 {
             break;
         }

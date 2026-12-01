@@ -90,7 +90,7 @@ impl HwdecMode {
 #[derive(Debug, Parser, Clone)]
 #[command(name = "vtplay", version, about = "高性能多模式终端视频播放器", long_about = None)]
 pub struct Config {
-    /// 视频/音频媒体文件路径（留空则进入交互式 TUI 启动器菜单）
+    /// 视频文件路径、目录或网络直链（留空则进入交互式 TUI 启动器菜单）
     #[arg(value_name = "FILE")]
     pub file: Option<PathBuf>,
 
@@ -237,32 +237,40 @@ mod tests {
         assert_eq!(omitted.volume, None);
         assert_eq!(omitted.hwdec, None);
         assert!(!omitted.has_cli_hwdec_override());
-        assert_eq!(omitted.effective_render_mode(RenderMode::HalfBlock), RenderMode::HalfBlock);
+        assert_eq!(
+            omitted.effective_render_mode(RenderMode::HalfBlock),
+            RenderMode::HalfBlock
+        );
         assert!((omitted.effective_volume(0.5) - 0.5).abs() < 1e-6);
 
         let explicit = Config::try_parse_from([
-            "vtplay",
-            "a.mp4",
-            "--mode",
-            "auto",
-            "--volume",
-            "1.0",
-            "--hwdec",
-            "auto",
+            "vtplay", "a.mp4", "--mode", "auto", "--volume", "1.0", "--hwdec", "auto",
         ])
         .unwrap();
         assert_eq!(explicit.render_mode, Some(RenderMode::Auto));
         assert_eq!(explicit.volume, Some(1.0));
         assert_eq!(explicit.hwdec, Some(HwdecMode::Auto));
         assert!(explicit.has_cli_hwdec_override());
-        assert_eq!(explicit.effective_render_mode(RenderMode::HalfBlock), RenderMode::Auto);
+        assert_eq!(
+            explicit.effective_render_mode(RenderMode::HalfBlock),
+            RenderMode::Auto
+        );
         assert!((explicit.effective_volume(0.5) - 1.0).abs() < 1e-6);
 
         // 缓存大小配置：未指定时本地默认 24MB/16MB，网络默认跟随 config.toml
-        assert_eq!(omitted.effective_forward_cache_bytes(false), 24 * 1024 * 1024);
+        assert_eq!(
+            omitted.effective_forward_cache_bytes(false),
+            24 * 1024 * 1024
+        );
         assert_eq!(omitted.effective_back_cache_bytes(false), 16 * 1024 * 1024);
-        assert_eq!(omitted.effective_forward_cache_bytes(true), 128 * 1024 * 1024);
+        assert_eq!(
+            omitted.effective_forward_cache_bytes(true),
+            128 * 1024 * 1024
+        );
         let with_cache = Config::try_parse_from(["vtplay", "a.mp4", "--cache-mb", "256"]).unwrap();
-        assert_eq!(with_cache.effective_forward_cache_bytes(true), 256 * 1024 * 1024);
+        assert_eq!(
+            with_cache.effective_forward_cache_bytes(true),
+            256 * 1024 * 1024
+        );
     }
 }
