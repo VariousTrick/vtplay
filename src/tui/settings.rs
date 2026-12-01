@@ -353,6 +353,7 @@ impl AppSettings {
             RenderMode::Auto => "auto",
             RenderMode::Kitty => "kitty",
             RenderMode::Sixel => "sixel",
+            RenderMode::Sextant => "sextant",
             RenderMode::HalfBlock => "half-block",
             RenderMode::Braille => "braille",
             RenderMode::Ascii => "ascii",
@@ -459,6 +460,7 @@ impl AppSettings {
                         settings.default_render_mode = match m.as_str() {
                             "kitty" => RenderMode::Kitty,
                             "sixel" => RenderMode::Sixel,
+                            "sextant" => RenderMode::Sextant,
                             "half-block" | "halfblock" => RenderMode::HalfBlock,
                             "braille" => RenderMode::Braille,
                             "ascii" => RenderMode::Ascii,

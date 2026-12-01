@@ -473,7 +473,8 @@ fn draw_settings(f: &mut Frame, selected: usize, saved_notice: bool, settings: &
     let mode_lbl = match settings.default_render_mode {
         RenderMode::Auto => "Auto (自动侦测)",
         RenderMode::Kitty => "Kitty (图形协议)",
-        RenderMode::Sixel => "Sixel (回退半块)",
+        RenderMode::Sixel => "Sixel (256色像素)",
+        RenderMode::Sextant => "Sextant (2×3 六分块)",
         RenderMode::HalfBlock => "HalfBlock (真彩半块)",
         RenderMode::Braille => "Braille (2×4 盲文)",
         RenderMode::Ascii => "ASCII",

@@ -121,6 +121,33 @@ impl App {
         let mut out_writer = BufWriter::with_capacity(8 * 1024 * 1024, stdout());
         let _ = self.render_engine.probe_kitty_shm(&mut out_writer);
         self.osd_state.kitty_shm = self.render_engine.is_kitty_shm_enabled();
+        let sixel_ok = self.render_engine.probe_sixel(&mut out_writer);
+        if self.render_engine.current_mode() == RenderMode::Kitty && !RenderEngine::supports_kitty()
+        {
+            if sixel_ok {
+                self.render_engine.set_mode(RenderMode::Sixel);
+                self.osd_state.mode = RenderMode::Sixel;
+                self.osd_state
+                    .trigger_notice("当前终端不支持 Kitty 协议，已自动切换为 Sixel");
+            } else {
+                self.render_engine.set_mode(RenderMode::HalfBlock);
+                self.osd_state.mode = RenderMode::HalfBlock;
+                self.osd_state
+                    .trigger_notice("当前终端不支持 Kitty 协议，已自动回退为 HalfBlock 半块");
+            }
+        } else if self.render_engine.current_mode() == RenderMode::Sixel && !sixel_ok {
+            self.render_engine.set_mode(RenderMode::HalfBlock);
+            self.osd_state.mode = RenderMode::HalfBlock;
+            self.osd_state
+                .trigger_notice("当前终端不支持 Sixel，已自动回退为 HalfBlock 半块");
+        } else if self.config.render_mode.is_none()
+            && self.settings.default_render_mode == RenderMode::Auto
+            && !RenderEngine::supports_kitty()
+            && sixel_ok
+        {
+            self.render_engine.set_mode(RenderMode::Sixel);
+            self.osd_state.mode = RenderMode::Sixel;
+        }
         let mut last_result = (0.0, 0.0);
 
         while self.running {
@@ -633,6 +660,26 @@ impl App {
                 let px_w = (raw_w & !1).max(2);
                 let raw_h = ((px_w as f64) / vid_aspect).round() as u32;
                 let px_h = (raw_h & !1).max(2);
+                (px_w, px_h)
+            }
+            RenderMode::Sixel => {
+                let est_col_width = if let Ok(ws) = crossterm::terminal::window_size() {
+                    if ws.columns > 0 && ws.width > 0 {
+                        (ws.width / ws.columns).clamp(8, 24) as u32
+                    } else {
+                        10
+                    }
+                } else {
+                    10
+                };
+                let viewport_px = render_cols as u32 * est_col_width;
+                let px_w = (viewport_px.clamp(640.min(src_w), 1280.min(src_w)) & !1).max(2);
+                let px_h = (((px_w as f64 / vid_aspect).round() as u32) & !1).max(6);
+                (px_w, px_h)
+            }
+            RenderMode::Sextant => {
+                let px_w = ((render_cols as u32 * 2) & !1).max(2);
+                let px_h = (render_rows as u32 * 3).max(3);
                 (px_w, px_h)
             }
             RenderMode::HalfBlock => {

@@ -640,6 +640,8 @@ fn cycle_render_mode_setting(mode: RenderMode, forward: bool) -> RenderMode {
     let order = [
         RenderMode::Auto,
         RenderMode::Kitty,
+        RenderMode::Sixel,
+        RenderMode::Sextant,
         RenderMode::HalfBlock,
         RenderMode::Braille,
         RenderMode::Ascii,

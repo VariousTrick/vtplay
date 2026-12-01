@@ -5,6 +5,8 @@ pub mod buffer;
 pub mod filter;
 pub mod halfblock;
 pub mod kitty;
+pub mod sextant;
+pub mod sixel;
 
 use crate::config::RenderMode;
 use crate::error::Result;
@@ -14,6 +16,8 @@ use crate::render::buffer::RgbFrame;
 use crate::render::filter::{ColorFilter, ColorFilterPreset};
 use crate::render::halfblock::HalfBlockRenderer;
 use crate::render::kitty::KittyRenderer;
+use crate::render::sextant::SextantRenderer;
+use crate::render::sixel::SixelRenderer;
 use std::io::Write;
 
 /// 屏幕布局与居中排版参数
@@ -31,9 +35,11 @@ pub struct Layout {
 pub struct RenderEngine {
     current_mode: RenderMode,
     halfblock: HalfBlockRenderer,
+    sextant: SextantRenderer,
     braille: BrailleRenderer,
     ascii: AsciiRenderer,
     kitty: KittyRenderer,
+    sixel: SixelRenderer,
     filter: ColorFilter,
 }
 
@@ -48,9 +54,11 @@ impl RenderEngine {
         Self {
             current_mode: active_mode,
             halfblock: HalfBlockRenderer::new(),
+            sextant: SextantRenderer::new(),
             braille: BrailleRenderer::new(),
             ascii: AsciiRenderer::new(),
             kitty: KittyRenderer::new(),
+            sixel: SixelRenderer::new(),
             filter: ColorFilter::new(filter_preset),
         }
     }
@@ -78,17 +86,53 @@ impl RenderEngine {
         RenderMode::HalfBlock
     }
 
-    /// 智能轮换下一渲染模式 (Kitty -> HalfBlock -> Braille -> Ascii 循环)
+    /// 智能轮换下一渲染模式（自动跳过当前终端不支持的 Kitty / Sixel 协议）
     pub fn cycle_mode(&mut self) -> RenderMode {
+        let next_after_kitty = || {
+            if self.sixel.is_supported() {
+                RenderMode::Sixel
+            } else {
+                RenderMode::Sextant
+            }
+        };
+
         self.current_mode = match self.current_mode {
-            RenderMode::Kitty => RenderMode::HalfBlock,
+            RenderMode::Kitty => next_after_kitty(),
+            RenderMode::Sixel => RenderMode::Sextant,
+            RenderMode::Sextant => RenderMode::HalfBlock,
             RenderMode::HalfBlock => RenderMode::Braille,
             RenderMode::Braille => RenderMode::Ascii,
-            RenderMode::Ascii => RenderMode::Kitty,
-            _ => RenderMode::Kitty,
+            RenderMode::Ascii => {
+                if Self::supports_kitty() {
+                    RenderMode::Kitty
+                } else {
+                    next_after_kitty()
+                }
+            }
+            _ => {
+                if Self::supports_kitty() {
+                    RenderMode::Kitty
+                } else {
+                    next_after_kitty()
+                }
+            }
         };
 
         self.current_mode
+    }
+
+    /// 探测 Sixel 协议支持情况 (DA1 属性 4)
+    pub fn probe_sixel<W: Write>(&mut self, writer: &mut W) -> bool {
+        self.sixel.probe_sixel_support(writer)
+    }
+
+    #[allow(dead_code)]
+    pub fn is_sixel_enabled(&self) -> bool {
+        self.sixel.is_supported()
+    }
+
+    pub fn set_mode(&mut self, mode: RenderMode) {
+        self.current_mode = mode;
     }
 
     /// 获取当前模式
@@ -132,6 +176,14 @@ impl RenderEngine {
         self.filter.apply_in_place(&mut frame.data);
         match self.current_mode {
             RenderMode::Kitty => self.kitty.render(frame, layout, writer),
+            RenderMode::Sixel => {
+                if self.sixel.is_supported() {
+                    self.sixel.render(frame, layout, writer)
+                } else {
+                    self.sextant.render(frame, layout, writer)
+                }
+            }
+            RenderMode::Sextant => self.sextant.render(frame, layout, writer),
             RenderMode::HalfBlock => self.halfblock.render(frame, layout, writer),
             RenderMode::Braille => self.braille.render(frame, layout, writer),
             RenderMode::Ascii => self.ascii.render(frame, layout, writer),

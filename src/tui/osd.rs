@@ -521,6 +521,8 @@ impl OsdState {
 
         let mode_desc = match self.mode {
             RenderMode::Kitty => "Kitty",
+            RenderMode::Sixel => "Sixel",
+            RenderMode::Sextant => "Sextant",
             RenderMode::HalfBlock => "HalfBlock",
             RenderMode::Braille => "Braille",
             RenderMode::Ascii => "ASCII",
@@ -583,6 +585,8 @@ impl OsdState {
                     "Kitty (Base64)"
                 }
             }
+            RenderMode::Sixel => "Sixel (256色)",
+            RenderMode::Sextant => "Sextant (2×3)",
             RenderMode::HalfBlock => "HalfBlock",
             RenderMode::Braille => "Braille (2×4)",
             RenderMode::Ascii => "ASCII",
@@ -746,6 +750,8 @@ impl OsdState {
             OsdPopupKind::Mode(mode) => {
                 let desc = match mode {
                     RenderMode::Kitty => "Kitty GPU",
+                    RenderMode::Sixel => "Sixel 像素",
+                    RenderMode::Sextant => "Sextant 2x3",
                     RenderMode::HalfBlock => "HalfBlock",
                     RenderMode::Braille => "Braille 2x4",
                     RenderMode::Ascii => "ASCII",

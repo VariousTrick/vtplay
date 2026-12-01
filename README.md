@@ -15,7 +15,9 @@
 ### 已实现
 - **多渲染后端与热切换（`m` 键）**：
   - **Kitty 图形协议**：支持启动时通过 `a=q` 探测 POSIX 共享内存传输（`t=s`），支持时通过 `/dev/shm` 传递原始 RGB24 帧以避开 Base64 编码与大量 PTY 文本写入；不支持时自动回退 Base64（`t=d` / `a=T`）。
-  - **24-bit TrueColor 半块（`▀`）**：每字符格上下 2 像素，兼容绝大多数现代终端、tmux 与远程 SSH。
+  - **Sixel 协议**：支持启动期 DA1（`\x1b[c`）能力探测，支持时以 216 色有序抖动 + RLE 编码输出像素图；不支持时自动跳过并在指定 `-m sixel` 时回退 `Sextant`。
+  - **24-bit TrueColor 六分块（`Sextant` 2×3）**：基于 Unicode 13.0 六分块与双色聚类，每字符格编码 6 个实心子像素（清晰度为半块的 3 倍），兼容无图形协议的现代终端。
+  - **24-bit TrueColor 半块（`▀`）**：每字符格上下 2 像素，兼容绝大多数终端、tmux 与远程 SSH。
   - **24-bit TrueColor 盲文点阵（`Braille` 2×4）**：结合 Bayer 有序抖动，单字符格编码 8 个子像素。
   - **ASCII 灰度字符**：基于亮度映射的基础字符模式。
 - **三线程解耦播放管线**：
@@ -30,8 +32,7 @@
   - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、时间输入精确跳转（`g` 键）、7 种 3D LUT 色彩风格滤镜（`c` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位与外观（`~/.config/vtplay/config.toml`）。
   - RAII 终端守卫：正常退出、`Ctrl+C` 或 Panic 时自动恢复备用屏与光标状态。
 
-### 当前限制与占位项（未实现）
-- **Sixel 渲染未实现**：`RenderMode::Sixel` 目前为占位枚举，选择 `sixel` 时会回退到 `HalfBlock` 半块渲染。
+### 当前限制（未实现）
 - **暂不支持字幕与多音轨切换**：尚未接入 SRT/ASS 字幕渲染与音轨选择。
 - **错误诊断与序列化**：历史记录/收藏夹仍使用轻量手写解析，部分 I/O 失败会静默回退为空状态。
 
@@ -110,6 +111,8 @@ src/
 │   ├── buffer.rs            # RgbFrame 帧结构
 │   ├── filter.rs            # 33x33x33 3D LUT 定点三线性插值滤镜
 │   ├── kitty.rs             # Kitty 协议（t=s 共享内存 / Base64 回退）
+│   ├── sixel.rs             # Sixel 216色 RLE 渲染与 DA1 能力探测
+│   ├── sextant.rs           # TrueColor 2x3 Unicode 六分块渲染
 │   ├── halfblock.rs         # TrueColor 半块渲染
 │   ├── braille.rs           # TrueColor 2x4 盲文点阵渲染
 │   └── ascii.rs             # ASCII 灰度渲染

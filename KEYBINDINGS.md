@@ -10,7 +10,7 @@
 | `+` / `=` / `0` | 音量 +5% | `volume +0.05` |
 | `-` / `_` / `9` | 音量 -5% | `volume -0.05` |
 | `x` | 静音 / 取消静音 | `mute` |
-| `m` | 切换渲染模式（`Kitty` → `HalfBlock` → `Braille 2×4` → `ASCII`） | `cycle-mode` |
+| `m` | 切换渲染模式（`Kitty` → `Sixel`(若支持) → `Sextant` → `HalfBlock` → `Braille` → `ASCII`） | `cycle-mode` |
 | `h` | **切换解码方式**（运行时热重建：`H/W` 硬件加速 ⇄ `S/W` CPU 软解） | `toggle-hwdec` |
 | `c` | 切换 3D LUT 色彩风格（`原画` / `暗调留肤` / `罪恶之城红` / `赛博蓝` / `黑白电影` / `青橙` / `自定义色相`） | `cycle-filter` |
 | `{` / `}` | 实时旋转自定义留色色相中心（`-10°` / `+10°`） | `hue -10` / `hue +10` |
@@ -50,7 +50,7 @@
 loop_mode = "sequential"       # stop / sequential / playlist / single
 auto_next = true
 auto_scan_dir = true
-default_render_mode = "auto"   # auto / kitty / sixel(当前回退半块) / half-block / braille / ascii
+default_render_mode = "auto"   # auto / kitty / sixel / sextant / half-block / braille / ascii
 hwdec = "auto"                 # auto / vaapi / cuda / vulkan / no
 cache_mb = 128                 # 网络流前向缓冲上限 (16 ~ 1024 MB，本地文件自动精简为 24MB)
 back_cache_mb = 64             # 视频回看缓存上限 (8 ~ 512 MB，本地文件自动限制在 32MB 内)

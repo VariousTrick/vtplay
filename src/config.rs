@@ -11,8 +11,10 @@ pub enum RenderMode {
     Auto,
     /// Kitty 终端图形协议（针对 Ghostty/Kitty 等极速 GPU 原生画质）
     Kitty,
-    /// Sixel 协议点阵渲染（针对 Foot 等轻量终端）
+    /// Sixel 协议点阵渲染（带 DA1 能力探测，不支持时自动回退）
     Sixel,
+    /// 24位真彩色 Unicode 六分块模式（2×3 实心字符，清晰度为 HalfBlock 的 3 倍）
+    Sextant,
     /// 24位真彩色半块字符模式（▀，上下双像素，兼容性最高）
     HalfBlock,
     /// 24位真彩色盲文点阵模式（2×4 超清字符，分辨率为 HalfBlock 的 4 倍）
