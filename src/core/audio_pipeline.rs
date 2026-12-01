@@ -35,6 +35,7 @@ pub(crate) fn run_audio_worker(
     packet_rx: Receiver<(u64, f64, Packet)>,
     cmd_rx: Receiver<AudioCmd>,
     buffered_bytes: Arc<AtomicUsize>,
+    max_history_bytes: usize,
     running: Arc<AtomicBool>,
 ) {
     let mut current_epoch = 0u64;
@@ -44,7 +45,6 @@ pub(crate) fn run_audio_worker(
 
     let mut history_packets: VecDeque<(f64, Packet)> = VecDeque::new();
     let mut history_bytes: usize = 0;
-    let max_history_bytes: usize = 30 * 1024 * 1024; // 30MB 压缩音频回看缓存
     // (epoch, pts, packet, counted_in_buffered_bytes)
     let mut staging_packets: VecDeque<(u64, f64, Packet, bool)> = VecDeque::new();
 

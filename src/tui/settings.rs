@@ -260,6 +260,10 @@ pub struct AppSettings {
     pub default_render_mode: RenderMode,
     /// 硬件解码偏好 (auto / vaapi / cuda / vulkan / no)
     pub hwdec: HwdecMode,
+    /// 网络流前向缓冲上限（MB，默认 128，范围 16 ~ 1024）
+    pub cache_mb: usize,
+    /// 视频回看缓存上限（MB，默认 64，范围 8 ~ 512；本地文件自动限制在 32MB 内）
+    pub back_cache_mb: usize,
     /// 默认启动音量 (0.1 ~ 2.0)
     pub default_volume: f32,
     /// 默认倍速步进（按 [ / ] 时每次增减幅度，默认 0.10x）
@@ -292,6 +296,8 @@ impl Default for AppSettings {
             auto_scan_dir: true,
             default_render_mode: RenderMode::Auto,
             hwdec: HwdecMode::Auto,
+            cache_mb: 128,
+            back_cache_mb: 64,
             default_volume: 1.0,
             speed_step: 0.10,
             osd_font: String::new(),
@@ -360,6 +366,8 @@ impl AppSettings {
         out.push_str(&format!("auto_scan_dir = {}\n", self.auto_scan_dir));
         out.push_str(&format!("default_render_mode = \"{mode_str}\"\n"));
         out.push_str(&format!("hwdec = \"{}\"\n", self.hwdec.as_str()));
+        out.push_str(&format!("cache_mb = {}\n", self.cache_mb));
+        out.push_str(&format!("back_cache_mb = {}\n", self.back_cache_mb));
         out.push_str(&format!("default_volume = {:.2}\n", self.default_volume));
         out.push_str(&format!("speed_step = {:.2}\n\n", self.speed_step));
 
@@ -460,6 +468,16 @@ impl AppSettings {
                     "hwdec" => {
                         if let Some(h) = HwdecMode::from_str(&unquote_toml(val)) {
                             settings.hwdec = h;
+                        }
+                    }
+                    "cache_mb" => {
+                        if let Ok(v) = val.parse::<usize>() {
+                            settings.cache_mb = v.clamp(16, 1024);
+                        }
+                    }
+                    "back_cache_mb" => {
+                        if let Ok(v) = val.parse::<usize>() {
+                            settings.back_cache_mb = v.clamp(8, 512);
                         }
                     }
                     "default_volume" => {

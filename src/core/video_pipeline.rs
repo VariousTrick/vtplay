@@ -39,6 +39,7 @@ pub(crate) fn run_video_worker(
     target_res: Arc<Mutex<(u32, u32)>>,
     buffered_bytes: Arc<AtomicUsize>,
     earliest_cache_pts: Arc<AtomicU64>,
+    max_history_bytes: usize,
     running: Arc<AtomicBool>,
 ) {
     let mut current_render_gen = 0u64;
@@ -49,7 +50,6 @@ pub(crate) fn run_video_worker(
 
     let mut history_packets: VecDeque<(f64, bool, Packet)> = VecDeque::new();
     let mut history_bytes: usize = 0;
-    let max_history_bytes: usize = 150 * 1024 * 1024; // 150MB 后向环形缓存
     let mut staging_packets: VecDeque<(u64, Option<Packet>)> = VecDeque::new();
     earliest_cache_pts.store(f64::INFINITY.to_bits(), Ordering::Relaxed);
 

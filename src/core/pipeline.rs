@@ -111,8 +111,17 @@ impl PlaybackPipeline {
             || path_str.starts_with("rtsp://")
             || path_str.starts_with("rtmp://");
 
-        // 音视频压缩包通道（网络流 15000 包 / 500MB，本地流 1500 包 / 30MB）
-        let packet_cap = if is_network { 15000 } else { 1500 };
+        let max_forward_bytes = config.effective_forward_cache_bytes(is_network);
+        let max_video_back_bytes = config.effective_back_cache_bytes(is_network);
+        let max_audio_back_bytes =
+            (max_video_back_bytes / 4).clamp(4 * 1024 * 1024, 32 * 1024 * 1024);
+
+        // 音视频压缩包通道容量随缓存配置自适应缩放
+        let packet_cap = if is_network {
+            ((max_forward_bytes / (1024 * 1024)) * 60).clamp(1500, 15000)
+        } else {
+            1500
+        };
         let (video_packet_tx, video_packet_rx): (
             SyncSender<(u64, Option<Packet>)>,
             Receiver<(u64, Option<Packet>)>,
@@ -163,7 +172,7 @@ impl PlaybackPipeline {
                         latest_demux_pts,
                         earliest_cache_pts,
                         buffered_bytes,
-                        is_network,
+                        max_forward_bytes,
                         loop_playback,
                     );
                 })
@@ -194,6 +203,7 @@ impl PlaybackPipeline {
                         target_res,
                         buffered_bytes,
                         earliest_cache_pts,
+                        max_video_back_bytes,
                         running,
                     );
                 })
@@ -215,6 +225,7 @@ impl PlaybackPipeline {
                             audio_packet_rx,
                             audio_cmd_rx,
                             buffered_bytes,
+                            max_audio_back_bytes,
                             running,
                         );
                     })
@@ -259,16 +270,11 @@ impl PlaybackPipeline {
         latest_demux_pts: Arc<AtomicU64>,
         earliest_cache_pts: Arc<AtomicU64>,
         buffered_bytes: Arc<AtomicUsize>,
-        is_network: bool,
+        max_buffer_bytes: usize,
         loop_playback: bool,
     ) {
         let audio_time_base = demuxer.audio_time_base();
         let video_time_base = demuxer.video_time_base();
-        let max_buffer_bytes = if is_network {
-            500 * 1024 * 1024
-        } else {
-            30 * 1024 * 1024
-        };
         let mut current_gen = 0u64;
 
         while running.load(Ordering::Relaxed) {

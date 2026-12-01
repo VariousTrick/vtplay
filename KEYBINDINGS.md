@@ -52,6 +52,8 @@ auto_next = true
 auto_scan_dir = true
 default_render_mode = "auto"   # auto / kitty / sixel(当前回退半块) / half-block / braille / ascii
 hwdec = "auto"                 # auto / vaapi / cuda / vulkan / no
+cache_mb = 128                 # 网络流前向缓冲上限 (16 ~ 1024 MB，本地文件自动精简为 24MB)
+back_cache_mb = 64             # 视频回看缓存上限 (8 ~ 512 MB，本地文件自动限制在 32MB 内)
 default_volume = 1.00
 speed_step = 0.10              # [ / ] 默认每次增减步进 (0.05 ~ 1.00)
 

@@ -131,6 +131,16 @@ pub struct Config {
     #[arg(skip)]
     pub cli_hwdec_override: bool,
 
+    /// 网络流前向缓冲上限（MB，例如 128）；未指定时网络流默认跟随 config.toml，本地文件默认 24MB
+    #[arg(long = "cache-mb", value_name = "MB")]
+    pub cache_mb: Option<usize>,
+
+    /// 内部字段：从 config.toml 同步的默认网络前向缓存（MB）与回看缓存（MB）
+    #[arg(skip)]
+    pub default_net_cache_mb: Option<usize>,
+    #[arg(skip)]
+    pub default_back_cache_mb: Option<usize>,
+
     /// 启用调试日志（默认输出到 vtplay.log）
     #[arg(short = 'd', long = "debug", default_value_t = false)]
     pub debug: bool,
@@ -159,6 +169,26 @@ impl Config {
 
     pub fn effective_volume(&self, default: f32) -> f32 {
         self.volume.unwrap_or(default).clamp(0.0, 2.0)
+    }
+
+    pub fn effective_forward_cache_bytes(&self, is_network: bool) -> usize {
+        let mb = if let Some(cli_mb) = self.cache_mb {
+            cli_mb.clamp(8, 2048)
+        } else if is_network {
+            self.default_net_cache_mb.unwrap_or(128).clamp(16, 2048)
+        } else {
+            24
+        };
+        mb * 1024 * 1024
+    }
+
+    pub fn effective_back_cache_bytes(&self, is_network: bool) -> usize {
+        let mb = if is_network {
+            self.default_back_cache_mb.unwrap_or(64).clamp(8, 1024)
+        } else {
+            self.default_back_cache_mb.unwrap_or(16).clamp(8, 32)
+        };
+        mb * 1024 * 1024
     }
 }
 
@@ -193,5 +223,12 @@ mod tests {
         assert!(explicit.has_cli_hwdec_override());
         assert_eq!(explicit.effective_render_mode(RenderMode::HalfBlock), RenderMode::Auto);
         assert!((explicit.effective_volume(0.5) - 1.0).abs() < 1e-6);
+
+        // 缓存大小配置：未指定时本地默认 24MB/16MB，网络默认跟随 config.toml
+        assert_eq!(omitted.effective_forward_cache_bytes(false), 24 * 1024 * 1024);
+        assert_eq!(omitted.effective_back_cache_bytes(false), 16 * 1024 * 1024);
+        assert_eq!(omitted.effective_forward_cache_bytes(true), 128 * 1024 * 1024);
+        let with_cache = Config::try_parse_from(["vtplay", "a.mp4", "--cache-mb", "256"]).unwrap();
+        assert_eq!(with_cache.effective_forward_cache_bytes(true), 256 * 1024 * 1024);
     }
 }

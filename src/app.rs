@@ -59,6 +59,8 @@ impl App {
         let eff_vol = effective_config.effective_volume(settings.default_volume);
         effective_config.render_mode = Some(eff_mode);
         effective_config.volume = Some(eff_vol);
+        effective_config.default_net_cache_mb = Some(settings.cache_mb);
+        effective_config.default_back_cache_mb = Some(settings.back_cache_mb);
         let mut osd = OsdState::new(eff_mode, eff_vol, effective_config.mute);
         osd.osd_font_size = settings.osd_font_size;
         osd.osd_position = settings.osd_position;
