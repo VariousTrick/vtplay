@@ -101,9 +101,13 @@ pub struct Config {
     #[arg(short = 'm', long = "mode", value_enum)]
     pub render_mode: Option<RenderMode>,
 
-    /// 初始色彩风格滤镜 (original, skin-glow, sin-city-red, cyber-blue, noir-bw, teal-orange, custom-hue)
+    /// 初始色彩风格滤镜 (original, noir-bw, custom-hue；其余风格通过 ~/.config/vtplay/luts/*.cube 扩展)
     #[arg(short = 'f', long = "filter", value_enum, default_value_t = ColorFilterPreset::Original)]
     pub color_filter: ColorFilterPreset,
+
+    /// 加载外部 .cube 3D LUT 调色文件
+    #[arg(long = "lut", value_name = "FILE")]
+    pub lut_file: Option<PathBuf>,
 
     /// 初始音量 (0.0 到 2.0)；未显式指定时跟随 config.toml
     #[arg(long = "volume")]

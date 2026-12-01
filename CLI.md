@@ -20,8 +20,9 @@ vtplay [OPTIONS] [FILE]
 | :--- | :--- | :--- | :--- | :--- |
 | `[FILE]` | - | 路径或 URL | 无（进启动器） | 本地媒体文件路径、目录或 `http://` / `https://` / `rtsp://` / `rtmp://` 直链 |
 | `--start` | - | `<SECONDS>` (`f64`) | 无 | 从指定秒数开始播放（可用于跳过片头或手动续播） |
-| `--mode` | `-m` | `auto` / `kitty` / `sixel` / `sextant` / `half-block` / `braille` / `ascii` | 跟随配置（初始 `auto`） | 初始渲染模式；`sixel` 支持 DA1 能力探测，不支持时自动回退 `sextant` |
-| `--filter` | `-f` | `original` / `skin-glow` / `sin-city-red` / `cyber-blue` / `noir-bw` / `teal-orange` / `custom-hue` | `original` | 初始 3D LUT 色彩风格滤镜（播放中可按 `c` 轮换） |
+| `--mode` | `-m` | `auto` / `kitty` / `sixel` / `sextant` / `half-block` / `braille` / `ascii` | 跟随配置（初始 `auto`） | 初始渲染模式；`sixel`/`kitty` 不支持时自动提示并回退 |
+| `--filter` | `-f` | `original` / `noir-bw` / `custom-hue` | `original` | 初始内置色彩风格滤镜（播放中可按 `c` 轮换，含 `~/.config/vtplay/luts/*.cube`） |
+| `--lut` | - | `<FILE>` | 无 | 直接加载指定路径的外部 `.cube` 3D LUT 调色文件 |
 | `--volume` | - | `<VOLUME>` (`f32`) | 跟随配置（初始 `1.0`） | 初始音量（范围 `0.0` ~ `2.0`） |
 | `--mute` | - | 开关 | `false` | 静音启动 |
 | `--loop` | `-l` | 开关 | `false` | 循环播放当前媒体 |

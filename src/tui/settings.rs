@@ -268,6 +268,10 @@ pub struct AppSettings {
     pub default_volume: f32,
     /// 默认倍速步进（按 [ / ] 时每次增减幅度，默认 0.10x）
     pub speed_step: f32,
+    /// 自定义拧色滤镜初始色相中心位置（度，0.0 ~ 360.0，默认 355.0）
+    pub custom_hue_deg: f32,
+    /// 自定义拧色滤镜保留色相半宽幅度（度，5.0 ~ 90.0，默认 24.0）
+    pub custom_hue_width: f32,
     /// OSD 像素字体路径或字体名（留空则使用系统默认，不扫描 mpv 目录）
     pub osd_font: String,
     /// OSD 像素字体大小（仅 Kitty 模式生效，默认 28.0）
@@ -300,6 +304,8 @@ impl Default for AppSettings {
             back_cache_mb: 64,
             default_volume: 1.0,
             speed_step: 0.10,
+            custom_hue_deg: 355.0,
+            custom_hue_width: 24.0,
             osd_font: String::new(),
             osd_font_size: 28.0,
             osd_position: OsdPosition::TopLeft,
@@ -370,7 +376,9 @@ impl AppSettings {
         out.push_str(&format!("cache_mb = {}\n", self.cache_mb));
         out.push_str(&format!("back_cache_mb = {}\n", self.back_cache_mb));
         out.push_str(&format!("default_volume = {:.2}\n", self.default_volume));
-        out.push_str(&format!("speed_step = {:.2}\n\n", self.speed_step));
+        out.push_str(&format!("speed_step = {:.2}\n", self.speed_step));
+        out.push_str(&format!("custom_hue_deg = {:.1}\n", self.custom_hue_deg));
+        out.push_str(&format!("custom_hue_width = {:.1}\n\n", self.custom_hue_width));
 
         out.push_str("[osd]\n");
         out.push_str(&format!("font = \"{}\"\n", self.osd_font));
@@ -490,6 +498,16 @@ impl AppSettings {
                     "speed_step" => {
                         if let Ok(v) = val.parse::<f32>() {
                             settings.speed_step = v.clamp(0.05, 1.0);
+                        }
+                    }
+                    "custom_hue_deg" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            settings.custom_hue_deg = v.rem_euclid(360.0);
+                        }
+                    }
+                    "custom_hue_width" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            settings.custom_hue_width = v.clamp(5.0, 90.0);
                         }
                     }
                     "osd_font_size" => {

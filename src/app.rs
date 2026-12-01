@@ -74,8 +74,22 @@ impl App {
             Some(start_idx.min(queue.len() - 1))
         };
 
+        let mut render_engine = RenderEngine::new(
+            eff_mode,
+            effective_config.color_filter,
+            settings.custom_hue_deg,
+            settings.custom_hue_width,
+        );
+        if let Some(ref lut_path) = effective_config.lut_file {
+            if let Err(err) = render_engine.load_filter_lut(lut_path) {
+                log::warn!("加载外部 .cube LUT 失败: {}", err);
+                osd.trigger_notice("外部 .cube LUT 加载失败，已使用默认预设");
+            }
+        }
+        osd.filter_label = render_engine.active_filter_label();
+
         Self {
-            render_engine: RenderEngine::new(eff_mode, effective_config.color_filter),
+            render_engine,
             config: effective_config,
             clock: MasterClock::new(),
             osd_state: osd,
@@ -974,26 +988,20 @@ impl App {
                     writer.flush()?;
                 }
                 PlayerAction::CycleColorFilter => {
-                    let (preset, custom_hue) = self.render_engine.cycle_filter();
+                    let (label, hue, is_original) = self.render_engine.cycle_filter();
                     self.needs_paused_redraw = true;
-                    self.osd_state.filter_label =
-                        if preset == crate::render::filter::ColorFilterPreset::Original {
-                            None
-                        } else {
-                            Some(preset.display_name())
-                        };
-                    let hue = if preset == crate::render::filter::ColorFilterPreset::CustomHue {
-                        Some(custom_hue)
-                    } else {
+                    self.osd_state.filter_label = if is_original {
                         None
+                    } else {
+                        Some(label.clone())
                     };
-                    self.osd_state.trigger_filter(preset, hue);
+                    self.osd_state.trigger_filter(label, hue);
                 }
                 PlayerAction::AdjustFilterHue(delta) => {
-                    let (preset, hue) = self.render_engine.adjust_filter_hue(delta as f32);
+                    let (label, hue) = self.render_engine.adjust_filter_hue(delta as f32);
                     self.needs_paused_redraw = true;
-                    self.osd_state.filter_label = Some(preset.display_name());
-                    self.osd_state.trigger_filter(preset, Some(hue));
+                    self.osd_state.filter_label = Some(label.clone());
+                    self.osd_state.trigger_filter(label, Some(hue));
                 }
                 PlayerAction::ToggleOsd => {
                     self.osd_state.toggle_stats();

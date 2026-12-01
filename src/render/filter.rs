@@ -1,27 +1,30 @@
 // 实时 3D LUT（三线性插值）色彩风格滤镜引擎
-// 在切换风格时预计算 33x33x33（~108KB，常驻 CPU L2 缓存）查找表，逐帧仅执行定点整数三线性插值，零色彩断层、零浮点开销
+// 在切换风格时预计算 33x33x33（或加载外部 .cube 3D LUT）查找表，逐帧仅执行定点整数三线性插值，零色彩断层、零浮点开销
+use std::path::Path;
+
 use clap::ValueEnum;
+use log::{debug, warn};
 
 const LUT_N: usize = 33;
 const LUT_MAX_IDX: usize = LUT_N - 1; // 32
 
-/// 支持的实时画面色彩风格预设
+/// 外部加载的 .cube 3D LUT 查找表（已重排为内部 B 轴最快索引顺序）
+#[derive(Debug, Clone)]
+pub struct ExternalCubeLut {
+    pub name: String,
+    pub size: usize,
+    pub lut: Vec<[u8; 3]>,
+}
+
+/// 支持的实时画面色彩风格预设（其余风格通过 ~/.config/vtplay/luts/*.cube 扩展）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Default)]
 pub enum ColorFilterPreset {
     /// 原画直出（零处理开销）
     #[default]
     Original,
-    /// 暗调留肤 · 暖肌高光（剥离背景杂色，聚焦温暖肌肤质感）
-    SkinGlow,
-    /// 罪恶之城 · 烈焰红（保留红唇/红衣，其余压成高反差 Noir 暗调）
-    SinCityRed,
-    /// 赛博霓虹 · 冷艳蓝（保留蓝光/蓝衣，其余暗调去色）
-    CyberBlue,
     /// 黑色电影 · 高反差黑白（经典 Noir S 曲线）
     NoirBw,
-    /// 好莱坞 · 青橙大片（暗部冷青 + 肌肤暖橙）
-    TealOrange,
-    /// 自定义留色 · 色相旋钮（可用 [ / ] 实时旋转保留的色相中心）
+    /// 自定义留色 · 色相旋钮（可用 { / } 实时旋转保留的色相中心）
     CustomHue,
 }
 
@@ -29,12 +32,8 @@ impl ColorFilterPreset {
     /// 循环切换下一预设风格
     pub fn next(self) -> Self {
         match self {
-            Self::Original => Self::SkinGlow,
-            Self::SkinGlow => Self::SinCityRed,
-            Self::SinCityRed => Self::CyberBlue,
-            Self::CyberBlue => Self::NoirBw,
-            Self::NoirBw => Self::TealOrange,
-            Self::TealOrange => Self::CustomHue,
+            Self::Original => Self::NoirBw,
+            Self::NoirBw => Self::CustomHue,
             Self::CustomHue => Self::Original,
         }
     }
@@ -43,11 +42,7 @@ impl ColorFilterPreset {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Original => "原画 · Original",
-            Self::SkinGlow => "暗调留肤 · 暖肌高光",
-            Self::SinCityRed => "罪恶之城 · 烈焰红",
-            Self::CyberBlue => "赛博霓虹 · 冷艳蓝",
             Self::NoirBw => "黑色电影 · 高反差黑白",
-            Self::TealOrange => "好莱坞 · 青橙大片",
             Self::CustomHue => "自定义留色 · 色相旋钮",
         }
     }
@@ -57,15 +52,37 @@ impl ColorFilterPreset {
 pub struct ColorFilter {
     preset: ColorFilterPreset,
     custom_hue_deg: f32,
+    custom_hue_width: f32,
+    lut_size: usize,
     lut: Vec<[u8; 3]>,
+    external_luts: Vec<ExternalCubeLut>,
+    active_external: Option<usize>,
 }
 
 impl ColorFilter {
+    #[allow(dead_code)]
     pub fn new(preset: ColorFilterPreset) -> Self {
+        Self::with_hue_config(preset, 355.0, 24.0)
+    }
+
+    /// 使用用户自定义的初始拧色中心位置（度）与保留幅度半宽（度）创建滤镜处理器
+    pub fn with_hue_config(
+        preset: ColorFilterPreset,
+        custom_hue_deg: f32,
+        custom_hue_width: f32,
+    ) -> Self {
+        let external_luts = crate::tui::settings::config_dir()
+            .map(|d| discover_luts_in_dir(&d.join("luts")))
+            .unwrap_or_default();
+
         let mut filter = Self {
             preset,
-            custom_hue_deg: 355.0,
+            custom_hue_deg: custom_hue_deg.rem_euclid(360.0),
+            custom_hue_width: custom_hue_width.clamp(5.0, 90.0),
+            lut_size: LUT_N,
             lut: Vec::new(),
+            external_luts,
+            active_external: None,
         };
         filter.rebuild_lut();
         filter
@@ -80,64 +97,144 @@ impl ColorFilter {
         self.custom_hue_deg.round() as u16 % 360
     }
 
-    /// 循环切换预设风格并立即重算 3D LUT（耗时 < 1ms）
-    pub fn cycle_preset(&mut self) -> ColorFilterPreset {
+    /// 返回当前生效的滤镜名称（内置预设或外部 .cube LUT），原画时返回 None
+    pub fn active_label(&self) -> Option<String> {
+        if let Some(idx) = self.active_external {
+            return self
+                .external_luts
+                .get(idx)
+                .map(|l| format!("LUT · {}", l.name));
+        }
+        if self.preset == ColorFilterPreset::Original {
+            None
+        } else {
+            Some(self.preset.display_name().to_string())
+        }
+    }
+
+    /// 从指定路径加载并立即激活一个 .cube 3D LUT 文件
+    pub fn load_external_file(&mut self, path: &Path) -> Result<String, String> {
+        let ext = load_cube_file(path)?;
+        let label = format!("LUT · {}", ext.name);
+        if let Some(pos) = self.external_luts.iter().position(|l| l.name == ext.name) {
+            self.external_luts[pos] = ext;
+            self.activate_external(pos);
+        } else {
+            self.external_luts.push(ext);
+            let pos = self.external_luts.len() - 1;
+            self.activate_external(pos);
+        }
+        Ok(label)
+    }
+
+    fn activate_external(&mut self, idx: usize) {
+        if let Some(ext) = self.external_luts.get(idx) {
+            self.active_external = Some(idx);
+            self.lut_size = ext.size;
+            self.lut = ext.lut.clone();
+        }
+    }
+
+    /// 循环切换内置预设与 ~/.config/vtplay/luts/ 下的外部 .cube LUT
+    /// 返回: (显示名称, 可选自定义色相角度, 是否为原画)
+    pub fn cycle_preset(&mut self) -> (String, Option<u16>, bool) {
+        if let Some(idx) = self.active_external {
+            if idx + 1 < self.external_luts.len() {
+                self.activate_external(idx + 1);
+                let label = self.active_label().unwrap_or_default();
+                return (label, None, false);
+            }
+            self.active_external = None;
+            self.preset = ColorFilterPreset::Original;
+            self.rebuild_lut();
+            return (
+                ColorFilterPreset::Original.display_name().to_string(),
+                None,
+                true,
+            );
+        }
+
+        if self.preset == ColorFilterPreset::CustomHue && !self.external_luts.is_empty() {
+            self.activate_external(0);
+            let label = self.active_label().unwrap_or_default();
+            return (label, None, false);
+        }
+
         self.preset = self.preset.next();
         self.rebuild_lut();
-        self.preset
+        let hue = if self.preset == ColorFilterPreset::CustomHue {
+            Some(self.custom_hue_deg())
+        } else {
+            None
+        };
+        (
+            self.preset.display_name().to_string(),
+            hue,
+            self.preset == ColorFilterPreset::Original,
+        )
     }
 
     /// 实时旋转自定义保留色相中心（度），若当前不在 CustomHue 模式则自动切换过去
-    pub fn adjust_hue(&mut self, delta_deg: f32) -> (ColorFilterPreset, u16) {
+    pub fn adjust_hue(&mut self, delta_deg: f32) -> (String, u16) {
+        self.active_external = None;
         self.preset = ColorFilterPreset::CustomHue;
         self.custom_hue_deg = (self.custom_hue_deg + delta_deg).rem_euclid(360.0);
         self.rebuild_lut();
-        (self.preset, self.custom_hue_deg())
+        (
+            self.preset.display_name().to_string(),
+            self.custom_hue_deg(),
+        )
     }
 
     /// 重置回原画风格
     pub fn reset(&mut self) {
+        self.active_external = None;
         self.preset = ColorFilterPreset::Original;
         self.rebuild_lut();
     }
 
-    /// 对 RGB24 帧缓冲执行原地定点整数三线性插值映射（1080p ~1.5ms，零堆内存分配、零色阶断层）
+    /// 对 RGB24 帧缓冲执行原地定点整数三线性插值映射（零堆内存分配、零色阶断层）
     pub fn apply_in_place(&self, rgb_data: &mut [u8]) {
-        if self.preset == ColorFilterPreset::Original || self.lut.len() != LUT_N * LUT_N * LUT_N {
+        if self.active_external.is_none() && self.preset == ColorFilterPreset::Original {
+            return;
+        }
+        let lut_n = self.lut_size;
+        if lut_n < 2 || self.lut.len() != lut_n * lut_n * lut_n {
             return;
         }
 
         let lut = &self.lut;
-        const STRIDE_R: usize = LUT_N * LUT_N;
-        const STRIDE_G: usize = LUT_N;
+        let max_idx = (lut_n - 1) as u32;
+        let stride_r = lut_n * lut_n;
+        let stride_g = lut_n;
 
         for px in rgb_data.chunks_exact_mut(3) {
             let r = px[0] as u32;
             let g = px[1] as u32;
             let b = px[2] as u32;
 
-            // 将 0..=255 精确映射到 [0..31] 格点与 [0..=255] 定点小数权重
-            let sr = r * (LUT_MAX_IDX as u32);
-            let sg = g * (LUT_MAX_IDX as u32);
-            let sb = b * (LUT_MAX_IDX as u32);
+            // 将 0..=255 精确映射到 [0..max_idx-1] 格点与 [0..=255] 定点小数权重
+            let sr = r * max_idx;
+            let sg = g * max_idx;
+            let sb = b * max_idx;
 
-            let r0 = (sr / 255).min((LUT_MAX_IDX - 1) as u32) as usize;
-            let g0 = (sg / 255).min((LUT_MAX_IDX - 1) as u32) as usize;
-            let b0 = (sb / 255).min((LUT_MAX_IDX - 1) as u32) as usize;
+            let r0 = (sr / 255).min(max_idx - 1) as usize;
+            let g0 = (sg / 255).min(max_idx - 1) as usize;
+            let b0 = (sb / 255).min(max_idx - 1) as usize;
 
             let fr = (sr - (r0 as u32) * 255) as i32;
             let fg = (sg - (g0 as u32) * 255) as i32;
             let fb = (sb - (b0 as u32) * 255) as i32;
 
-            let base = r0 * STRIDE_R + g0 * STRIDE_G + b0;
+            let base = r0 * stride_r + g0 * stride_g + b0;
             let c000 = lut[base];
             let c001 = lut[base + 1];
-            let c010 = lut[base + STRIDE_G];
-            let c011 = lut[base + STRIDE_G + 1];
-            let c100 = lut[base + STRIDE_R];
-            let c101 = lut[base + STRIDE_R + 1];
-            let c110 = lut[base + STRIDE_R + STRIDE_G];
-            let c111 = lut[base + STRIDE_R + STRIDE_G + 1];
+            let c010 = lut[base + stride_g];
+            let c011 = lut[base + stride_g + 1];
+            let c100 = lut[base + stride_r];
+            let c101 = lut[base + stride_r + 1];
+            let c110 = lut[base + stride_r + stride_g];
+            let c111 = lut[base + stride_r + stride_g + 1];
 
             for ch in 0..3 {
                 // B 轴插值
@@ -159,6 +256,7 @@ impl ColorFilter {
 
     /// 预计算 33x33x33 三维色彩查找表
     fn rebuild_lut(&mut self) {
+        self.lut_size = LUT_N;
         if self.preset == ColorFilterPreset::Original {
             self.lut.clear();
             return;
@@ -194,13 +292,16 @@ impl ColorFilter {
                 let noir = noir_s_curve(luma, 1.32) * 0.96;
                 (noir, noir, noir)
             }
-            ColorFilterPreset::SkinGlow => eval_skin_glow(r, g, b),
-            ColorFilterPreset::SinCityRed => eval_selective_hue(r, g, b, 350.0, 17.0, 0.42, 1.32, 0.06),
-            ColorFilterPreset::CyberBlue => eval_selective_hue(r, g, b, 215.0, 28.0, 0.25, 1.32, 0.08),
-            ColorFilterPreset::CustomHue => {
-                eval_selective_hue(r, g, b, self.custom_hue_deg, 24.0, 0.28, 1.30, 0.08)
-            }
-            ColorFilterPreset::TealOrange => eval_teal_orange(r, g, b),
+            ColorFilterPreset::CustomHue => eval_selective_hue(
+                r,
+                g,
+                b,
+                self.custom_hue_deg,
+                self.custom_hue_width,
+                0.28,
+                1.30,
+                0.08,
+            ),
         }
     }
 }
@@ -290,56 +391,139 @@ fn eval_selective_hue(
     (lerp(bg_r, fg_r, w), lerp(bg_g, fg_g, w), lerp(bg_b, fg_b, w))
 }
 
-/// 暗调留肤 · 暖肌高光（YCbCr 肤色带 + 暖色相双重平滑融合）
-#[inline]
-fn eval_skin_glow(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let luma = perceptual_luma(r, g, b);
-    // BT.601 YCbCr 色度平面（归一化到 0..255 标度以对齐经典肤色区间）
-    let cb = 128.0 - 43.0 * r - 85.0 * g + 128.0 * b;
-    let cr = 128.0 + 128.0 * r - 107.0 * g - 21.0 * b;
+/// 解析标准 Adobe/Iridas .cube 3D LUT 文本并重排为内部 B 轴最快索引顺序
+pub fn parse_cube_lut(content: &str, fallback_name: &str) -> Result<ExternalCubeLut, String> {
+    let mut size: Option<usize> = None;
+    let mut raw_points: Vec<[u8; 3]> = Vec::new();
 
-    // 经典肤色椭圆中心 (Cb=102, Cr=151)，拓宽平顶区避免 4:2:0 压缩色块在大腿/手臂皮肤上发花
-    let d_cb = (cb - 102.0) / 30.0;
-    let d_cr = (cr - 151.0) / 26.0;
-    let dist = (d_cb * d_cb + d_cr * d_cr).sqrt();
-    let w_ycbcr = 1.0 - smoothstep(0.85, 1.45, dist);
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
 
-    // 结合暖色相与最小亮度约束（避开纯黑噪点）
-    let (h, s, v) = rgb_to_hsv(r, g, b);
-    let w_hue = 1.0 - smoothstep(24.0, 46.0, hue_distance(h, 22.0));
-    let w_val = smoothstep(0.04, 0.16, v) * smoothstep(0.04, 0.14, s);
-    let w = (w_ycbcr * (0.55 + 0.45 * w_hue) * w_val).clamp(0.0, 1.0);
+        if line.starts_with("TITLE") {
+            continue;
+        }
+        if line.starts_with("LUT_1D_SIZE") {
+            return Err("暂不支持 1D .cube LUT，仅支持 3D LUT".to_string());
+        }
+        if let Some(rest) = line.strip_prefix("LUT_3D_SIZE") {
+            let n: usize = rest
+                .trim()
+                .parse()
+                .map_err(|_| format!("无效的 LUT_3D_SIZE: {}", rest.trim()))?;
+            if !(2..=128).contains(&n) {
+                return Err(format!("LUT_3D_SIZE 超出支持范围 (2..=128): {}", n));
+            }
+            size = Some(n);
+            raw_points.reserve(n * n * n);
+            continue;
+        }
+        if line.starts_with("DOMAIN_MIN")
+            || line.starts_with("DOMAIN_MAX")
+            || line.starts_with("LUT_1D_INPUT_RANGE")
+            || line.starts_with("LUT_3D_INPUT_RANGE")
+        {
+            continue;
+        }
 
-    // 暗调冷灰背景（保留 12% 底色 + 压低亮度，让暖肌脱颖而出）
-    let bg_luma = noir_s_curve(luma, 1.24) * 0.68;
-    let bg_r = lerp(bg_luma * 0.96, r * 0.68, 0.12);
-    let bg_g = lerp(bg_luma * 0.99, g * 0.68, 0.12);
-    let bg_b = lerp(bg_luma * 1.04, b * 0.68, 0.12);
+        let mut parts = line.split_whitespace();
+        let (Some(rs), Some(gs), Some(bs)) = (parts.next(), parts.next(), parts.next()) else {
+            return Err(format!("无法解析 LUT 数据行: {}", line));
+        };
+        if parts.next().is_some() {
+            return Err(format!("LUT 数据行列数过多: {}", line));
+        }
+        let r: f32 = rs
+            .parse()
+            .map_err(|_| format!("无效浮点数 '{}'", rs))?;
+        let g: f32 = gs
+            .parse()
+            .map_err(|_| format!("无效浮点数 '{}'", gs))?;
+        let b: f32 = bs
+            .parse()
+            .map_err(|_| format!("无效浮点数 '{}'", bs))?;
 
-    // 肌肤提亮微暖
-    let fg_r = (lerp(luma, r, 1.18) * 1.04).min(1.0);
-    let fg_g = (lerp(luma, g, 1.14) * 1.02).min(1.0);
-    let fg_b = lerp(luma, b, 1.10);
+        raw_points.push([
+            (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ]);
+    }
 
-    (lerp(bg_r, fg_r, w), lerp(bg_g, fg_g, w), lerp(bg_b, fg_b, w))
+    let n = size.ok_or_else(|| "缺少 LUT_3D_SIZE 声明".to_string())?;
+    let expected = n * n * n;
+    if raw_points.len() != expected {
+        return Err(format!(
+            ".cube 数据点数不匹配: 期望 {} ({}³), 实际 {}",
+            expected,
+            n,
+            raw_points.len()
+        ));
+    }
+
+    // .cube 标准顺序为 R 最快、G 次之、B 最慢 (idx = b*N^2 + g*N + r)
+    // 内部三线性插值器使用 B 最快、G 次之、R 最慢 (idx = r*N^2 + g*N + b)
+    let mut lut = vec![[0u8; 3]; expected];
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let src = b * n * n + g * n + r;
+                let dst = r * n * n + g * n + b;
+                lut[dst] = raw_points[src];
+            }
+        }
+    }
+
+    Ok(ExternalCubeLut {
+        name: fallback_name.to_string(),
+        size: n,
+        lut,
+    })
 }
 
-/// 好莱坞青橙大片（阴影推冷青，高光/肤色推暖橙）
-#[inline]
-fn eval_teal_orange(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let luma = perceptual_luma(r, g, b);
-    let shadow_w = 1.0 - smoothstep(0.15, 0.55, luma);
-    let warm_w = smoothstep(0.25, 0.75, luma);
+/// 从磁盘加载单个 .cube 文件
+pub fn load_cube_file(path: &Path) -> Result<ExternalCubeLut, String> {
+    let content = std::fs::read_to_string(path)
+        .map_err(|e| format!("读取 .cube 文件失败 ({}): {}", path.display(), e))?;
+    let fallback_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Custom LUT");
+    parse_cube_lut(&content, fallback_name)
+}
 
-    let cr = (r + 0.08 * warm_w - 0.06 * shadow_w).clamp(0.0, 1.0);
-    let cg = (g + 0.03 * warm_w + 0.02 * shadow_w).clamp(0.0, 1.0);
-    let cb = (b - 0.07 * warm_w + 0.09 * shadow_w).clamp(0.0, 1.0);
+/// 扫描指定目录下所有 .cube 文件（按文件名排序）
+pub fn discover_luts_in_dir(dir: &Path) -> Vec<ExternalCubeLut> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<_> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("cube"))
+        })
+        .collect();
+    paths.sort();
 
-    (
-        lerp(luma, cr, 1.18),
-        lerp(luma, cg, 1.15),
-        lerp(luma, cb, 1.18),
-    )
+    let mut luts = Vec::new();
+    for path in paths {
+        match load_cube_file(&path) {
+            Ok(lut) => {
+                debug!("已加载外部 3D LUT: {} ({}³)", lut.name, lut.size);
+                luts.push(lut);
+            }
+            Err(err) => {
+                warn!("跳过无效 .cube 文件 {}: {}", path.display(), err);
+            }
+        }
+    }
+    luts
 }
 
 #[cfg(test)]
@@ -356,31 +540,72 @@ mod tests {
     }
 
     #[test]
-    fn test_sin_city_red_preserves_red_desaturates_green() {
-        let filter = ColorFilter::new(ColorFilterPreset::SinCityRed);
-        let mut data = vec![220, 20, 35, 20, 200, 30, 210, 160, 130];
+    fn test_noir_bw_desaturates_colors() {
+        let filter = ColorFilter::new(ColorFilterPreset::NoirBw);
+        let mut data = vec![220, 30, 40, 20, 200, 30];
         filter.apply_in_place(&mut data);
-
-        // 红色像素应依然保持高红色分量（R 远大于 G）
-        assert!(data[0] > data[1] + 100, "red pixel lost red: {:?}", &data[0..3]);
-        // 绿色像素应被显著去色，G 与 R 接近
-        let green_chroma = (data[4] as i32 - data[3] as i32).abs();
-        assert!(green_chroma < 30, "green pixel was not desaturated: {:?}", &data[3..6]);
-        // 肤色像素应被干净去色为黑白，绝不残余橙红杂斑
-        let skin_chroma = (data[6] as i32 - data[8] as i32).abs();
-        assert!(skin_chroma < 15, "skin pixel leaked color in SinCityRed: {:?}", &data[6..9]);
+        assert_eq!(data[0], data[1]);
+        assert_eq!(data[1], data[2]);
+        assert_eq!(data[3], data[4]);
+        assert_eq!(data[4], data[5]);
     }
 
     #[test]
-    fn test_skin_glow_preserves_skin_desaturates_blue() {
-        let filter = ColorFilter::new(ColorFilterPreset::SkinGlow);
-        let mut data = vec![224, 172, 138, 25, 120, 225];
+    fn test_custom_hue_respects_configurable_center_and_width() {
+        // 默认 355° 留红去绿
+        let filter = ColorFilter::with_hue_config(ColorFilterPreset::CustomHue, 355.0, 20.0);
+        let mut data = vec![220, 20, 35, 20, 200, 30];
         filter.apply_in_place(&mut data);
+        assert!(data[0] > data[1] + 100, "red pixel lost red: {:?}", &data[0..3]);
+        let green_chroma = (data[4] as i32 - data[3] as i32).abs();
+        assert!(green_chroma < 30, "green pixel was not desaturated: {:?}", &data[3..6]);
 
-        // 肤色保持暖色（R > B）
-        assert!(data[0] > data[2] + 40, "skin lost warmth: {:?}", &data[0..3]);
-        // 纯蓝被压成低饱和暗调
-        let blue_chroma = (data[5] as i32 - data[3] as i32).abs();
-        assert!(blue_chroma < 30, "blue was not subdued: {:?}", &data[3..6]);
+        // 设为 215°（蓝）且宽度 25° 时，蓝色保留而红色去色
+        let blue_filter = ColorFilter::with_hue_config(ColorFilterPreset::CustomHue, 215.0, 25.0);
+        let mut blue_data = vec![25, 110, 230, 220, 20, 35];
+        blue_filter.apply_in_place(&mut blue_data);
+        assert!(blue_data[2] > blue_data[0] + 100, "blue pixel lost blue: {:?}", &blue_data[0..3]);
+        let red_chroma = (blue_data[3] as i32 - blue_data[4] as i32).abs();
+        assert!(red_chroma < 30, "red pixel was not desaturated: {:?}", &blue_data[3..6]);
+    }
+
+    #[test]
+    fn test_parse_cube_lut_reorders_r_fastest_to_b_fastest() {
+        // 2x2x2 cube：输出 (0, G_in, B_in) 以测试轴顺序重排是否正确（去除 R 通道）
+        let cube = "\
+# comment
+TITLE \"Test Strip Red\"
+LUT_3D_SIZE 2
+DOMAIN_MIN 0.0 0.0 0.0
+DOMAIN_MAX 1.0 1.0 1.0
+0.0 0.0 0.0
+0.0 0.0 0.0
+0.0 1.0 0.0
+0.0 1.0 0.0
+0.0 0.0 1.0
+0.0 0.0 1.0
+0.0 1.0 1.0
+0.0 1.0 1.0
+";
+        let ext = parse_cube_lut(cube, "strip_red").expect("should parse 2x2x2 cube");
+        assert_eq!(ext.size, 2);
+        assert_eq!(ext.name, "strip_red");
+
+        let mut filter = ColorFilter::new(ColorFilterPreset::Original);
+        filter.lut_size = ext.size;
+        filter.lut = ext.lut;
+        filter.active_external = Some(0);
+        // 避免受宿主机 ~/.config/vtplay/luts 下真实文件数量影响
+        let mut px = vec![240, 128, 64];
+        filter.apply_in_place(&mut px);
+        assert!(px[0] <= 1, "R should be stripped to ~0, got {:?}", px);
+        assert!((px[1] as i32 - 128).abs() <= 2, "G should stay ~128, got {:?}", px);
+        assert!((px[2] as i32 - 64).abs() <= 2, "B should stay ~64, got {:?}", px);
+    }
+
+    #[test]
+    fn test_parse_cube_rejects_1d_lut() {
+        let cube = "LUT_1D_SIZE 256\n0.0 0.0 0.0\n";
+        assert!(parse_cube_lut(cube, "bad").is_err());
     }
 }

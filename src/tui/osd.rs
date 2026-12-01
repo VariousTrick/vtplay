@@ -2,7 +2,6 @@
 // 采用原生 MPV 极简克制单行风格（对齐 mpv --vo=tct / 纯终端模式）：
 // 平时 100% 纯净无干扰，按键即时单行反馈，关闭/超时彻底擦除，绝不留多行残影
 use crate::config::RenderMode;
-use crate::render::filter::ColorFilterPreset;
 use crate::tui::pixel_osd::{OsdPosition, PixelFontRenderer};
 use crate::tui::settings::ColorTheme;
 use std::fmt::Write as FmtWrite;
@@ -32,7 +31,7 @@ pub const C_DOT: &str = "\x1b[1;38;2;255;255;255m";     // 进度条白色圆点
 pub const C_BUFFERED: &str = "\x1b[38;2;90;140;175m";   // 次级中亮蓝灰，已缓冲区间 (#5a8caf)
 
 /// 瞬态浮层动作类型
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OsdPopupKind {
     Seek { delta_secs: i64 },
     Volume { delta: f32 },
@@ -40,7 +39,7 @@ pub enum OsdPopupKind {
     Resume,
     Mode(RenderMode),
     Filter {
-        preset: ColorFilterPreset,
+        label: String,
         hue_deg: Option<u16>,
     },
     AbLoop {
@@ -104,7 +103,7 @@ pub struct OsdState {
     pub show_help: bool,
 
     /// 非默认色彩滤镜提示标签（仅非原画时展示，保持常态极简）
-    pub filter_label: Option<&'static str>,
+    pub filter_label: Option<String>,
 
     /// 当前倍速 (1.0 为原速)
     pub speed: f64,
@@ -231,7 +230,7 @@ impl OsdState {
     pub fn trigger_pause(&mut self, paused: bool) {
         if paused {
             // 暂停状态直接由底部时间轴呈现，不再覆盖右上角 Toast
-            if matches!(self.active_popup.as_ref().map(|p| p.kind), Some(OsdPopupKind::Resume)) {
+            if matches!(self.active_popup.as_ref().map(|p| &p.kind), Some(OsdPopupKind::Resume)) {
                 self.active_popup = None;
             }
         } else {
@@ -252,9 +251,9 @@ impl OsdState {
     }
 
     /// 触发色彩风格滤镜切换浮层反馈（1.8 秒自动淡出）
-    pub fn trigger_filter(&mut self, preset: ColorFilterPreset, hue_deg: Option<u16>) {
+    pub fn trigger_filter(&mut self, label: String, hue_deg: Option<u16>) {
         self.active_popup = Some(OsdPopup::new(
-            OsdPopupKind::Filter { preset, hue_deg },
+            OsdPopupKind::Filter { label, hue_deg },
             Duration::from_millis(1800),
         ));
     }
@@ -329,7 +328,7 @@ impl OsdState {
             }
         }
 
-        let active_toast = self.active_popup.as_ref().map(|p| p.kind);
+        let active_toast = self.active_popup.as_ref().map(|p| p.kind.clone());
         let is_seek = matches!(active_toast, Some(OsdPopupKind::Seek { .. }));
         let show_bottom =
             self.goto_input.is_some() || self.show_bottom_bar || self.paused || (self.osd_bar && is_seek);
@@ -432,7 +431,7 @@ impl OsdState {
             let mut rendered_pixel = false;
             if self.mode == RenderMode::Kitty {
                 if let Some(pf) = pixel_font {
-                    let (plain_text, rgb) = self.toast_plain_and_color(toast_kind);
+                    let (plain_text, rgb) = self.toast_plain_and_color(toast_kind.clone());
                     let key = format!(
                         "{plain_text}|{term_w}|{:.1}|{}|{:02x}{:02x}{:02x}",
                         self.osd_font_size,
@@ -538,6 +537,7 @@ impl OsdState {
 
         let filter_str = self
             .filter_label
+            .as_deref()
             .map(|l| format!(" {C_TEXT_DIM}│{C_RESET} {c_flt}{l}{C_RESET}"))
             .unwrap_or_default();
         let speed_str = if (self.speed - 1.0).abs() > 0.01 {
@@ -614,7 +614,7 @@ impl OsdState {
                 self.source_width,
                 self.source_height,
                 self.decode_label,
-                self.filter_label.unwrap_or("原画")
+                self.filter_label.as_deref().unwrap_or("原画")
             ),
             format!(
                 "Audio: {}Hz {}ch   Vol: {}%   Speed: {:.2}x",
@@ -650,7 +650,7 @@ impl OsdState {
 
         let mut extra = String::new();
         let mut extra_len = 0usize;
-        if let Some(lbl) = self.filter_label {
+        if let Some(lbl) = self.filter_label.as_deref() {
             let tag = format!(" {c_flt}[{lbl}]{C_RESET}");
             extra_len += visible_len(&tag);
             extra.push_str(&tag);
@@ -759,12 +759,11 @@ impl OsdState {
                 };
                 format!("Mode: {desc}")
             }
-            OsdPopupKind::Filter { preset, hue_deg } => {
-                let name = preset.display_name();
+            OsdPopupKind::Filter { label, hue_deg } => {
                 if let Some(deg) = hue_deg {
-                    format!("{name} ({deg}°)")
+                    format!("{label} ({deg}°)")
                 } else {
-                    name.to_string()
+                    label.clone()
                 }
             }
             OsdPopupKind::AbLoop { a, b } => match (a, b) {

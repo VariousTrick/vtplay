@@ -44,8 +44,13 @@ pub struct RenderEngine {
 }
 
 impl RenderEngine {
-    /// 初始化渲染引擎，支持自动探测终端环境与初始色彩风格
-    pub fn new(preferred: RenderMode, filter_preset: ColorFilterPreset) -> Self {
+    /// 初始化渲染引擎，支持自动探测终端环境与初始色彩风格及自定义拧色参数
+    pub fn new(
+        preferred: RenderMode,
+        filter_preset: ColorFilterPreset,
+        custom_hue_deg: f32,
+        custom_hue_width: f32,
+    ) -> Self {
         let active_mode = match preferred {
             RenderMode::Auto => Self::detect_best_mode(),
             specific => specific,
@@ -59,7 +64,7 @@ impl RenderEngine {
             ascii: AsciiRenderer::new(),
             kitty: KittyRenderer::new(),
             sixel: SixelRenderer::new(),
-            filter: ColorFilter::new(filter_preset),
+            filter: ColorFilter::with_hue_config(filter_preset, custom_hue_deg, custom_hue_width),
         }
     }
 
@@ -150,15 +155,24 @@ impl RenderEngine {
         self.kitty.is_shm_enabled()
     }
 
-    /// 循环切换 3D LUT 色彩风格滤镜
-    pub fn cycle_filter(&mut self) -> (ColorFilterPreset, u16) {
-        let preset = self.filter.cycle_preset();
-        (preset, self.filter.custom_hue_deg())
+    /// 循环切换 3D LUT 色彩风格滤镜（含 ~/.config/vtplay/luts/ 下的外部 .cube）
+    pub fn cycle_filter(&mut self) -> (String, Option<u16>, bool) {
+        self.filter.cycle_preset()
     }
 
     /// 实时微调自定义保留色相中心（度）
-    pub fn adjust_filter_hue(&mut self, delta_deg: f32) -> (ColorFilterPreset, u16) {
+    pub fn adjust_filter_hue(&mut self, delta_deg: f32) -> (String, u16) {
         self.filter.adjust_hue(delta_deg)
+    }
+
+    /// 加载指定路径的外部 .cube 3D LUT 文件
+    pub fn load_filter_lut(&mut self, path: &std::path::Path) -> std::result::Result<String, String> {
+        self.filter.load_external_file(path)
+    }
+
+    /// 获取当前生效的滤镜名称（原画时为 None）
+    pub fn active_filter_label(&self) -> Option<String> {
+        self.filter.active_label()
     }
 
     /// 重置色彩滤镜为原画
