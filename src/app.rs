@@ -98,6 +98,7 @@ impl App {
             settings.custom_hue_deg,
             settings.custom_hue_width,
         );
+        render_engine.set_filter_lang(lang);
         let default_transform = effective_config.effective_transform(
             settings.default_rotation,
             settings.default_flip_h,

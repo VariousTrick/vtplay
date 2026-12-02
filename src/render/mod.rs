@@ -184,6 +184,10 @@ impl RenderEngine {
         self.kitty.is_shm_enabled()
     }
 
+    pub fn set_filter_lang(&mut self, lang: crate::i18n::Lang) {
+        self.filter.set_lang(lang);
+    }
+
     /// 循环切换 3D LUT 色彩风格滤镜（含 ~/.config/vtplay/luts/ 下的外部 .cube）
     pub fn cycle_filter(&mut self) -> (String, Option<u16>, bool) {
         self.filter.cycle_preset()

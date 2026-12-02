@@ -46,12 +46,13 @@ impl ColorFilterPreset {
         }
     }
 
-    /// 获取用于 OSD 浮层展示的中文名称
-    pub fn display_name(self) -> &'static str {
+    /// 获取用于 OSD 浮层展示的本地化名称
+    pub fn display_name(self, lang: crate::i18n::Lang) -> &'static str {
+        let i18n = crate::i18n::I18n(lang);
         match self {
-            Self::Original => "原画 · Original",
-            Self::NoirBw => "黑色电影 · 高反差黑白",
-            Self::CustomHue => "自定义留色 · 色相旋钮",
+            Self::Original => i18n.tr("osd.filter_original"),
+            Self::NoirBw => i18n.tr("osd.filter_noir"),
+            Self::CustomHue => i18n.tr("osd.filter_custom_hue"),
         }
     }
 }
@@ -59,6 +60,7 @@ impl ColorFilterPreset {
 /// 实时 3D LUT 色彩滤镜处理器
 pub struct ColorFilter {
     preset: ColorFilterPreset,
+    lang: crate::i18n::Lang,
     custom_hue_deg: f32,
     custom_hue_width: f32,
     lut_size: usize,
@@ -85,6 +87,7 @@ impl ColorFilter {
 
         let mut filter = Self {
             preset,
+            lang: crate::i18n::Lang::ZhCn,
             custom_hue_deg: custom_hue_deg.rem_euclid(360.0),
             custom_hue_width: custom_hue_width.clamp(5.0, 90.0),
             lut_size: LUT_N,
@@ -105,6 +108,10 @@ impl ColorFilter {
         self.custom_hue_deg.round() as u16 % 360
     }
 
+    pub fn set_lang(&mut self, lang: crate::i18n::Lang) {
+        self.lang = lang;
+    }
+
     /// 返回当前生效的滤镜名称（内置预设或外部 .cube LUT），原画时返回 None
     pub fn active_label(&self) -> Option<String> {
         if let Some(idx) = self.active_external {
@@ -116,7 +123,7 @@ impl ColorFilter {
         if self.preset == ColorFilterPreset::Original {
             None
         } else {
-            Some(self.preset.display_name().to_string())
+            Some(self.preset.display_name(self.lang).to_string())
         }
     }
 
@@ -181,9 +188,9 @@ impl ColorFilter {
     /// 返回所有可选滤镜列表（内置预设 + 外部 .cube 索引）及当前激活项索引
     pub fn list_items(&self) -> (Vec<String>, usize) {
         let mut items = vec![
-            ColorFilterPreset::Original.display_name().to_string(),
-            ColorFilterPreset::NoirBw.display_name().to_string(),
-            ColorFilterPreset::CustomHue.display_name().to_string(),
+            ColorFilterPreset::Original.display_name(self.lang).to_string(),
+            ColorFilterPreset::NoirBw.display_name(self.lang).to_string(),
+            ColorFilterPreset::CustomHue.display_name(self.lang).to_string(),
         ];
         for ext in &self.external_luts {
             items.push(format!("LUT · {}", ext.name));
@@ -208,7 +215,7 @@ impl ColorFilter {
                 self.preset = ColorFilterPreset::Original;
                 self.rebuild_lut();
                 Ok((
-                    ColorFilterPreset::Original.display_name().to_string(),
+                    ColorFilterPreset::Original.display_name(self.lang).to_string(),
                     None,
                     true,
                 ))
@@ -218,7 +225,7 @@ impl ColorFilter {
                 self.preset = ColorFilterPreset::NoirBw;
                 self.rebuild_lut();
                 Ok((
-                    ColorFilterPreset::NoirBw.display_name().to_string(),
+                    ColorFilterPreset::NoirBw.display_name(self.lang).to_string(),
                     None,
                     false,
                 ))
@@ -228,7 +235,7 @@ impl ColorFilter {
                 self.preset = ColorFilterPreset::CustomHue;
                 self.rebuild_lut();
                 Ok((
-                    ColorFilterPreset::CustomHue.display_name().to_string(),
+                    ColorFilterPreset::CustomHue.display_name(self.lang).to_string(),
                     Some(self.custom_hue_deg()),
                     false,
                 ))
@@ -253,7 +260,7 @@ impl ColorFilter {
             self.preset = ColorFilterPreset::Original;
             self.rebuild_lut();
             return (
-                ColorFilterPreset::Original.display_name().to_string(),
+                ColorFilterPreset::Original.display_name(self.lang).to_string(),
                 None,
                 true,
             );
@@ -273,7 +280,7 @@ impl ColorFilter {
             None
         };
         (
-            self.preset.display_name().to_string(),
+            self.preset.display_name(self.lang).to_string(),
             hue,
             self.preset == ColorFilterPreset::Original,
         )
@@ -286,7 +293,7 @@ impl ColorFilter {
         self.custom_hue_deg = (self.custom_hue_deg + delta_deg).rem_euclid(360.0);
         self.rebuild_lut();
         (
-            self.preset.display_name().to_string(),
+            self.preset.display_name(self.lang).to_string(),
             self.custom_hue_deg(),
         )
     }

@@ -37,10 +37,11 @@ fn main() {
 
     if let Some(file) = &config.file {
         if is_audio_only_file(file) {
-            eprintln!(
-                "\x1b[31;1m[vtplay]\x1b[0m 不支持纯音频文件，请传入视频文件或直链: {}",
-                file.display()
+            let msg = cli_i18n.tr_fmt(
+                "app.audio_only_err",
+                &[("path", &file.display().to_string())],
             );
+            eprintln!("\x1b[31;1m[vtplay]\x1b[0m {msg}");
             process::exit(1);
         }
         // 命令行显式指定文件/目录/URL：按设置决定是否扫描目录或同目录兄弟视频
@@ -66,7 +67,9 @@ fn main() {
                     }
                     if let Err(err) = try_play_queue(launch_cfg, target.queue, target.start_idx) {
                         log::warn!("启动器播放失败，已退回主菜单: {err}");
-                        launcher.set_status_message(format!("播放失败: {err}"));
+                        let msg = i18n::I18n(settings.language.resolve())
+                            .tr_fmt("app.play_failed", &[("err", &err.to_string())]);
+                        launcher.set_status_message(msg);
                     }
                 }
                 Ok(None) => {
@@ -74,7 +77,10 @@ fn main() {
                     break;
                 }
                 Err(err) => {
-                    eprintln!("\x1b[31;1m[vtplay 启动器错误]\x1b[0m {err}");
+                    eprintln!(
+                        "\x1b[31;1m{}\x1b[0m {err}",
+                        cli_i18n.tr("app.launcher_err_prefix")
+                    );
                     process::exit(1);
                 }
             }
@@ -152,7 +158,8 @@ fn try_play_queue(
 fn play_queue(config: Config, queue: Vec<PlaylistEntry>, start_idx: usize) {
     if let Err(err) = try_play_queue(config, queue, start_idx) {
         log::error!("播放器运行致命错误: {err}");
-        eprintln!("\x1b[31;1m[vtplay 运行错误]\x1b[0m {err}");
+        let prefix = i18n::I18n(Lang::from_env()).tr("app.runtime_err_prefix");
+        eprintln!("\x1b[31;1m{prefix}\x1b[0m {err}");
         process::exit(1);
     }
 }
