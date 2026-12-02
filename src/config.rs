@@ -110,6 +110,10 @@ pub struct Config {
     #[arg(long = "lut", value_name = "FILE")]
     pub lut_file: Option<PathBuf>,
 
+    /// 加载外部 .srt 字幕文件（未指定时自动匹配同目录同名字幕）
+    #[arg(long = "sub", value_name = "FILE")]
+    pub sub_file: Option<PathBuf>,
+
     /// 初始画面顺时针旋转角度 (0, 90, 180, 270)
     #[arg(long = "rotate", value_enum)]
     pub rotate: Option<Rotation>,

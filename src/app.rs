@@ -4,16 +4,19 @@ use crate::core::clock::{MasterClock, SyncDecision};
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, VtplayError};
 use crate::render::{Layout, RenderEngine, buffer::RgbFrame};
+use crate::subtitle::{SubtitleRenderKey, SubtitleState};
 use crate::tui::{
     AppSettings, FavoritesManager, HistoryManager, LoopMode, OsdState, PlayerAction, PlaylistEntry,
     PlaylistState, PlaylistTab, TerminalGuard, drain_actions, drain_raw_keys, parse_time_input,
-    pixel_osd::PixelFontRenderer,
+    pixel_osd::PixelFontRenderer, text_width::str_width,
 };
 use crossterm::terminal;
 use std::io::{BufWriter, Write, stdout};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
+
+const KITTY_SUBTITLE_ID: u32 = 9003;
 
 /// vtplay 应用主控制器
 pub struct App {
@@ -22,6 +25,8 @@ pub struct App {
     render_engine: RenderEngine,
     osd_state: OsdState,
     pixel_font: PixelFontRenderer,
+    subtitle_state: SubtitleState,
+    subtitle_font: PixelFontRenderer,
     playlist: PlaylistState,
     settings: AppSettings,
     pending_switch: Option<PlaylistEntry>,
@@ -74,6 +79,8 @@ impl App {
         osd.osd_seek_percent = settings.osd_seek_percent;
         osd.colors = settings.colors.clone();
         let pixel_font = PixelFontRenderer::with_font(&settings.osd_font);
+        let subtitle_font = PixelFontRenderer::with_font(&settings.sub_font);
+        let subtitle_state = SubtitleState::new(settings.sub_enabled);
         let playing_idx = if queue.is_empty() {
             None
         } else {
@@ -135,6 +142,8 @@ impl App {
             clock: MasterClock::new(),
             osd_state: osd,
             pixel_font,
+            subtitle_state,
+            subtitle_font,
             playlist: PlaylistState::new(queue, playing_idx),
             settings,
             pending_switch: None,
@@ -312,6 +321,25 @@ impl App {
             return Err(VtplayError::FileNotFound(file_path));
         }
 
+        if !is_network_url {
+            self.subtitle_state.load_for_video(
+                &file_path,
+                self.config.sub_file.as_deref(),
+                self.settings.sub_enabled,
+            );
+        } else if let Some(ref sub) = self.config.sub_file {
+            self.subtitle_state.load_for_video(
+                &file_path,
+                Some(sub.as_path()),
+                true,
+            );
+        } else {
+            self.subtitle_state.cues.clear();
+            self.subtitle_state.tracks.clear();
+            self.subtitle_state.active_track = None;
+            self.subtitle_state.invalidate_cache();
+        }
+
         // 启动工业级多线程解耦管线（后台启动 Demuxer + AudioWorker + VideoWorker）
         let pipeline = PlaybackPipeline::new(&file_path, &self.config)?;
         pipeline.set_speed(self.speed);
@@ -350,9 +378,10 @@ impl App {
         let mut last_sidebar_w = self.playlist.sidebar_width(term_w);
         let avail_w = term_w.saturating_sub(last_sidebar_w).max(20);
         let diag_rows = self.non_kitty_diag_rows();
+        let sub_rows = self.non_kitty_sub_rows(term_h);
         let video_term_h = match self.render_engine.current_mode() {
             RenderMode::Kitty => term_h,
-            _ => term_h.saturating_sub(1 + diag_rows).max(1),
+            _ => term_h.saturating_sub(1 + diag_rows + sub_rows).max(1),
         };
         let (mut initial_layout, init_w, init_h) = self.calculate_contain_layout(
             pipeline.source_width(),
@@ -368,6 +397,7 @@ impl App {
         let mut last_target_h = init_h;
         let mut last_transform = self.render_engine.transform();
         let mut last_diag_rows = diag_rows;
+        let mut last_sub_rows = sub_rows;
         let mut last_raw_frame: Option<RgbFrame> = None;
         let mut last_paused_osd_draw = Instant::now() - Duration::from_secs(1);
         let eff_max_fps = self.config.effective_max_fps(self.settings.max_fps);
@@ -394,19 +424,22 @@ impl App {
                 let sidebar_w = self.playlist.sidebar_width(cur_term_w);
                 let avail_w = cur_term_w.saturating_sub(sidebar_w).max(20);
                 let diag_rows = self.non_kitty_diag_rows();
+                let sub_rows = self.non_kitty_sub_rows(cur_term_h);
                 let cur_video_h = match self.render_engine.current_mode() {
                     RenderMode::Kitty => cur_term_h,
-                    _ => cur_term_h.saturating_sub(1 + diag_rows).max(1),
+                    _ => cur_term_h.saturating_sub(1 + diag_rows + sub_rows).max(1),
                 };
                 let transform_changed = self.render_engine.transform() != last_transform;
                 let mut paused_dirty = mode_changed
                     || transform_changed
                     || diag_rows != last_diag_rows
+                    || sub_rows != last_sub_rows
                     || self.needs_paused_redraw
                     || self.osd_state.active_popup.is_some();
                 if mode_changed
                     || transform_changed
                     || diag_rows != last_diag_rows
+                    || sub_rows != last_sub_rows
                     || cur_term_w != last_term_w
                     || sidebar_w != last_sidebar_w
                     || cur_video_h != last_layout.term_h
@@ -414,6 +447,7 @@ impl App {
                     paused_dirty = true;
                     if transform_changed
                         || diag_rows != last_diag_rows
+                        || sub_rows != last_sub_rows
                         || sidebar_w != last_sidebar_w
                         || cur_term_w != last_term_w
                         || cur_video_h != last_layout.term_h
@@ -423,9 +457,11 @@ impl App {
                             "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
                         )?;
                         self.osd_state.invalidate_kitty_layers();
+                        self.subtitle_state.invalidate_cache();
                     }
                     last_transform = self.render_engine.transform();
                     last_diag_rows = diag_rows;
+                    last_sub_rows = sub_rows;
                     last_term_w = cur_term_w;
                     last_sidebar_w = sidebar_w;
                     let (mut nl, ntw, nth) = self.calculate_contain_layout(
@@ -492,23 +528,7 @@ impl App {
                         );
                         out_writer.write_all(sb.as_bytes())?;
                     }
-                    if self.osd_state.show_help {
-                        let help_rows = self.settings.keymap.help_rows();
-                        let help_str =
-                            OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
-                        out_writer.write_all(help_str.as_bytes())?;
-                    }
-                    if self.osd_state.show_lut_menu {
-                        let (items, active_idx) = self.render_engine.lut_list_items();
-                        let lut_str = OsdState::render_lut_overlay(
-                            avail_w,
-                            cur_term_h,
-                            &items,
-                            active_idx,
-                            self.osd_state.lut_cursor,
-                        );
-                        out_writer.write_all(lut_str.as_bytes())?;
-                    }
+                    self.render_active_overlays(avail_w, cur_term_h, out_writer)?;
                     out_writer.flush()?;
                 }
                 thread::sleep(Duration::from_millis(25));
@@ -520,20 +540,23 @@ impl App {
             let sidebar_w = self.playlist.sidebar_width(cur_term_w);
             let avail_w = cur_term_w.saturating_sub(sidebar_w).max(20);
             let diag_rows = self.non_kitty_diag_rows();
+            let sub_rows = self.non_kitty_sub_rows(cur_term_h);
             let cur_video_h = match self.render_engine.current_mode() {
                 RenderMode::Kitty => cur_term_h,
-                _ => cur_term_h.saturating_sub(1 + diag_rows).max(1),
+                _ => cur_term_h.saturating_sub(1 + diag_rows + sub_rows).max(1),
             };
             let transform_changed = self.render_engine.transform() != last_transform;
             if mode_changed
                 || transform_changed
                 || diag_rows != last_diag_rows
+                || sub_rows != last_sub_rows
                 || cur_term_w != last_term_w
                 || sidebar_w != last_sidebar_w
                 || cur_video_h != last_layout.term_h
             {
                 if transform_changed
                     || diag_rows != last_diag_rows
+                    || sub_rows != last_sub_rows
                     || sidebar_w != last_sidebar_w
                     || cur_term_w != last_term_w
                     || cur_video_h != last_layout.term_h
@@ -543,9 +566,11 @@ impl App {
                         "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
                     )?;
                     self.osd_state.invalidate_kitty_layers();
+                    self.subtitle_state.invalidate_cache();
                 }
                 last_transform = self.render_engine.transform();
                 last_diag_rows = diag_rows;
+                last_sub_rows = sub_rows;
                 last_term_w = cur_term_w;
                 last_sidebar_w = sidebar_w;
                 let (mut new_layout, new_target_w, new_target_h) = self.calculate_contain_layout(
@@ -601,22 +626,7 @@ impl App {
                     );
                     out_writer.write_all(sb.as_bytes())?;
                 }
-                if self.osd_state.show_help {
-                    let help_rows = self.settings.keymap.help_rows();
-                    let help_str = OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
-                    out_writer.write_all(help_str.as_bytes())?;
-                }
-                if self.osd_state.show_lut_menu {
-                    let (items, active_idx) = self.render_engine.lut_list_items();
-                    let lut_str = OsdState::render_lut_overlay(
-                        avail_w,
-                        cur_term_h,
-                        &items,
-                        active_idx,
-                        self.osd_state.lut_cursor,
-                    );
-                    out_writer.write_all(lut_str.as_bytes())?;
-                }
+                self.render_active_overlays(avail_w, cur_term_h, out_writer)?;
                 out_writer.flush()?;
                 continue;
             }
@@ -643,9 +653,10 @@ impl App {
                             let sw = self.playlist.sidebar_width(cw);
                             let aw = cw.saturating_sub(sw).max(20);
                             let dr = self.non_kitty_diag_rows();
+                            let sr = self.non_kitty_sub_rows(ch);
                             let cvh = match self.render_engine.current_mode() {
                                 RenderMode::Kitty => ch,
-                                _ => ch.saturating_sub(1 + dr).max(1),
+                                _ => ch.saturating_sub(1 + dr + sr).max(1),
                             };
                             let (mut nl, ntw, nth) = self.calculate_contain_layout(
                                 pipeline.source_width(),
@@ -655,6 +666,7 @@ impl App {
                             );
                             nl.pad_y += dr;
                             last_diag_rows = dr;
+                            last_sub_rows = sr;
                             last_term_w = cw;
                             last_sidebar_w = sw;
                             last_layout = nl;
@@ -727,22 +739,7 @@ impl App {
                         .render_sidebar(cur_term_w, cur_term_h, path_str, &self.settings);
                 out_writer.write_all(sb.as_bytes())?;
             }
-            if self.osd_state.show_help {
-                let help_rows = self.settings.keymap.help_rows();
-                let help_str = OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
-                out_writer.write_all(help_str.as_bytes())?;
-            }
-            if self.osd_state.show_lut_menu {
-                let (items, active_idx) = self.render_engine.lut_list_items();
-                let lut_str = OsdState::render_lut_overlay(
-                    avail_w,
-                    cur_term_h,
-                    &items,
-                    active_idx,
-                    self.osd_state.lut_cursor,
-                );
-                out_writer.write_all(lut_str.as_bytes())?;
-            }
+            self.render_active_overlays(avail_w, cur_term_h, out_writer)?;
             out_writer.flush()?;
         }
 
@@ -792,6 +789,52 @@ impl App {
         } else {
             0
         }
+    }
+
+    fn non_kitty_sub_rows(&self, term_h: u16) -> u16 {
+        if self.subtitle_state.is_active()
+            && self.render_engine.current_mode() != RenderMode::Kitty
+            && term_h >= 6
+        {
+            2
+        } else {
+            0
+        }
+    }
+
+    fn render_active_overlays<W: Write>(
+        &self,
+        avail_w: u16,
+        cur_term_h: u16,
+        out_writer: &mut W,
+    ) -> Result<()> {
+        if self.osd_state.show_help {
+            let help_rows = self.settings.keymap.help_rows();
+            let help_str = OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
+            out_writer.write_all(help_str.as_bytes())?;
+        }
+        if self.osd_state.show_lut_menu {
+            let (items, active_idx) = self.render_engine.lut_list_items();
+            let lut_str = OsdState::render_lut_overlay(
+                avail_w,
+                cur_term_h,
+                &items,
+                active_idx,
+                self.osd_state.lut_cursor,
+            );
+            out_writer.write_all(lut_str.as_bytes())?;
+        }
+        if self.subtitle_state.show_menu {
+            let items = self.subtitle_state.menu_items();
+            let sub_str = OsdState::render_sub_overlay(
+                avail_w,
+                cur_term_h,
+                &items,
+                self.subtitle_state.menu_cursor,
+            );
+            out_writer.write_all(sub_str.as_bytes())?;
+        }
+        Ok(())
     }
 
     /// 严格遵循物理字符几何与 Contain 算法计算等比居中尺寸（自适应保留黑边，100% 杜绝裁切失真）
@@ -976,6 +1019,81 @@ impl App {
     ) -> Result<bool> {
         let mut mode_changed = false;
 
+        if self.subtitle_state.show_menu {
+            let keys = drain_raw_keys(Duration::from_millis(1))?;
+            let items = self.subtitle_state.menu_items();
+            let total = items.len();
+            for key in keys {
+                use crossterm::event::KeyCode;
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('S') => {
+                        self.subtitle_state.show_menu = false;
+                        self.needs_paused_redraw = true;
+                        self.osd_state.invalidate_kitty_layers();
+                        self.subtitle_state.invalidate_cache();
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
+                        writer.flush()?;
+                        break;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        if total > 0 {
+                            self.subtitle_state.menu_cursor =
+                                if self.subtitle_state.menu_cursor == 0 {
+                                    total - 1
+                                } else {
+                                    self.subtitle_state.menu_cursor - 1
+                                };
+                        }
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if total > 0 {
+                            self.subtitle_state.menu_cursor =
+                                (self.subtitle_state.menu_cursor + 1) % total;
+                        }
+                    }
+                    KeyCode::Enter => {
+                        let idx = self.subtitle_state.menu_cursor;
+                        self.subtitle_state.show_menu = false;
+                        self.needs_paused_redraw = true;
+                        self.osd_state.invalidate_kitty_layers();
+                        self.subtitle_state.invalidate_cache();
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
+                        writer.flush()?;
+                        if idx == 0 {
+                            self.subtitle_state.disable_track();
+                            self.osd_state.trigger_notice("[SUB] 字幕: 关闭");
+                        } else {
+                            match self.subtitle_state.select_track(idx - 1) {
+                                Ok(count) => {
+                                    let name = self
+                                        .subtitle_state
+                                        .active_track_name()
+                                        .unwrap_or_else(|| "已加载".to_string());
+                                    self.osd_state.trigger_notice(format!(
+                                        "[SUB] {} ({} 条)",
+                                        name, count
+                                    ));
+                                }
+                                Err(err) => {
+                                    log::warn!("加载外挂字幕失败: {}", err);
+                                    self.osd_state.trigger_notice("[SUB] 字幕文件加载失败");
+                                }
+                            }
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(false);
+        }
+
         if self.osd_state.show_lut_menu {
             let keys = drain_raw_keys(Duration::from_millis(1))?;
             let (items, _) = self.render_engine.lut_list_items();
@@ -1116,6 +1234,16 @@ impl App {
                     if self.playlist.visible {
                         self.playlist.visible = false;
                         self.needs_paused_redraw = true;
+                    } else if self.subtitle_state.show_menu {
+                        self.subtitle_state.show_menu = false;
+                        self.needs_paused_redraw = true;
+                        self.osd_state.invalidate_kitty_layers();
+                        self.subtitle_state.invalidate_cache();
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
+                        writer.flush()?;
                     } else if self.osd_state.show_help {
                         self.osd_state.show_help = false;
                         self.needs_paused_redraw = true;
@@ -1273,6 +1401,7 @@ impl App {
 
                     // 彻底清除终端中可能残留的 Kitty GPU 贴图纹理与全屏内容，防止图层遮挡
                     self.osd_state.invalidate_kitty_layers();
+                    self.subtitle_state.invalidate_cache();
                     write!(
                         writer,
                         "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J\x1b[1;1H\x1b[3J"
@@ -1293,17 +1422,79 @@ impl App {
                     self.osd_state.show_lut_menu = !self.osd_state.show_lut_menu;
                     if self.osd_state.show_lut_menu {
                         self.osd_state.show_help = false;
+                        self.subtitle_state.show_menu = false;
                         let (_, active_idx) = self.render_engine.lut_list_items();
                         self.osd_state.lut_cursor = active_idx;
                     } else {
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
+                        self.subtitle_state.invalidate_cache();
                         write!(
                             writer,
                             "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
                         )?;
                         writer.flush()?;
                     }
+                }
+                PlayerAction::ToggleSubtitles => {
+                    if self.subtitle_state.tracks.is_empty() {
+                        self.osd_state
+                            .trigger_notice("[SUB] 未检测到同目录 .srt 字幕");
+                    } else if self.subtitle_state.is_active() {
+                        self.subtitle_state.disable_track();
+                        self.needs_paused_redraw = true;
+                        self.osd_state.trigger_notice("[SUB] 字幕: 关闭");
+                    } else {
+                        let idx = self.subtitle_state.active_track.unwrap_or(0);
+                        match self.subtitle_state.select_track(idx) {
+                            Ok(count) => {
+                                self.needs_paused_redraw = true;
+                                let name = self
+                                    .subtitle_state
+                                    .active_track_name()
+                                    .unwrap_or_else(|| "已开启".to_string());
+                                self.osd_state.trigger_notice(format!(
+                                    "[SUB] {} ({} 条)",
+                                    name, count
+                                ));
+                            }
+                            Err(_) => {
+                                self.osd_state.trigger_notice("[SUB] 字幕文件加载失败");
+                            }
+                        }
+                    }
+                }
+                PlayerAction::ToggleSubMenu => {
+                    self.subtitle_state.show_menu = !self.subtitle_state.show_menu;
+                    if self.subtitle_state.show_menu {
+                        self.osd_state.show_help = false;
+                        self.osd_state.show_lut_menu = false;
+                        self.subtitle_state.menu_cursor = if self.subtitle_state.is_active() {
+                            self.subtitle_state.active_track.map_or(0, |i| i + 1)
+                        } else {
+                            0
+                        };
+                    } else {
+                        self.needs_paused_redraw = true;
+                        self.osd_state.invalidate_kitty_layers();
+                        self.subtitle_state.invalidate_cache();
+                        write!(
+                            writer,
+                            "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                        )?;
+                        writer.flush()?;
+                    }
+                }
+                PlayerAction::SubDelay(delta) => {
+                    self.apply_sub_delay_delta(delta);
+                }
+                PlayerAction::SubDelayEarlier => {
+                    let step = self.settings.sub_delay_step as f64;
+                    self.apply_sub_delay_delta(-step);
+                }
+                PlayerAction::SubDelayLater => {
+                    let step = self.settings.sub_delay_step as f64;
+                    self.apply_sub_delay_delta(step);
                 }
                 PlayerAction::AdjustFilterHue(delta) => {
                     let (label, hue) = self.render_engine.adjust_filter_hue(delta as f32);
@@ -1527,6 +1718,120 @@ impl App {
             }
         }
 
+        self.render_subtitles(term_w, term_h, current_pts, writer)?;
+
+        Ok(())
+    }
+
+    fn apply_sub_delay_delta(&mut self, delta: f64) {
+        let next = ((self.subtitle_state.delay_secs + delta) * 1000.0).round() / 1000.0;
+        self.subtitle_state.delay_secs = next.clamp(-60.0, 60.0);
+        self.subtitle_state.invalidate_cache();
+        let ms = (self.subtitle_state.delay_secs * 1000.0).round() as i64;
+        self.osd_state.trigger_notice(format!(
+            "[SUB] 字幕延迟: {:+.2}s ({:+}ms)",
+            self.subtitle_state.delay_secs, ms
+        ));
+    }
+
+    /// 按当前视频 PTS 渲染外挂字幕；无字幕或与上一帧内容一致时零开销跳过
+    fn render_subtitles<W: Write>(
+        &mut self,
+        avail_w: u16,
+        term_h: u16,
+        pts_secs: f64,
+        writer: &mut W,
+    ) -> Result<()> {
+        if !self.subtitle_state.is_active() {
+            if self.subtitle_state.kitty_visible {
+                write!(writer, "\x1b_Ga=d,d=I,i={KITTY_SUBTITLE_ID},q=2\x1b\\")?;
+                self.subtitle_state.kitty_visible = false;
+            }
+            if let Some((r1, r2)) = self.subtitle_state.text_visible_rows.take() {
+                write!(writer, "\x1b[0m\x1b[{r1};1H\x1b[2K\x1b[{r2};1H\x1b[2K")?;
+            }
+            self.subtitle_state.last_rendered = None;
+            return Ok(());
+        }
+
+        let mode = self.render_engine.current_mode();
+        let bottom_row = term_h.saturating_sub(1).max(2);
+        let max_cols = if mode == RenderMode::Kitty {
+            let cw = self.osd_state.cell_px.0.max(6) as f32;
+            let avail_px = (avail_w.saturating_sub(4) as f32) * cw;
+            let cols = ((avail_px / self.settings.sub_font_size.max(16.0)) * 2.0).floor() as usize;
+            cols.clamp(12, avail_w.saturating_sub(4).max(12) as usize)
+        } else {
+            avail_w.saturating_sub(4).max(12) as usize
+        };
+
+        let lines = self
+            .subtitle_state
+            .active_lines(pts_secs, max_cols, 2)
+            .unwrap_or_default();
+        let key = SubtitleRenderKey {
+            lines: lines.clone(),
+            mode,
+            avail_w,
+            term_h,
+            bottom_row,
+        };
+        if self.subtitle_state.last_rendered.as_ref() == Some(&key) {
+            return Ok(());
+        }
+        self.subtitle_state.last_rendered = Some(key);
+
+        if lines.is_empty() {
+            if self.subtitle_state.kitty_visible {
+                write!(writer, "\x1b_Ga=d,d=I,i={KITTY_SUBTITLE_ID},q=2\x1b\\")?;
+                self.subtitle_state.kitty_visible = false;
+            }
+            if let Some((r1, r2)) = self.subtitle_state.text_visible_rows.take() {
+                write!(writer, "\x1b[0m\x1b[{r1};1H\x1b[2K\x1b[{r2};1H\x1b[2K")?;
+            }
+            return Ok(());
+        }
+
+        if mode == RenderMode::Kitty {
+            if let Some((r1, r2)) = self.subtitle_state.text_visible_rows.take() {
+                write!(writer, "\x1b[0m\x1b[{r1};1H\x1b[2K\x1b[{r2};1H\x1b[2K")?;
+            }
+            if let Some(seq) = self.subtitle_font.render_subtitle_kitty(
+                KITTY_SUBTITLE_ID,
+                &lines,
+                self.settings.sub_font_size,
+                [255, 255, 255],
+                avail_w,
+                bottom_row,
+                self.osd_state.cell_px,
+            ) {
+                write!(writer, "{seq}")?;
+                self.subtitle_state.kitty_visible = true;
+            }
+        } else {
+            if self.subtitle_state.kitty_visible {
+                write!(writer, "\x1b_Ga=d,d=I,i={KITTY_SUBTITLE_ID},q=2\x1b\\")?;
+                self.subtitle_state.kitty_visible = false;
+            }
+            if term_h >= 6 {
+                let row1 = term_h - 2;
+                let row2 = term_h - 1;
+                if let Some((old1, old2)) = self.subtitle_state.text_visible_rows {
+                    if old1 != row1 || old2 != row2 {
+                        write!(writer, "\x1b[0m\x1b[{old1};1H\x1b[2K\x1b[{old2};1H\x1b[2K")?;
+                    }
+                }
+                write!(writer, "\x1b[0m\x1b[{row1};1H\x1b[2K\x1b[{row2};1H\x1b[2K")?;
+                let start_row = if lines.len() == 1 { row2 } else { row1 };
+                for (i, line) in lines.iter().take(2).enumerate() {
+                    let w = str_width(line);
+                    let col = (avail_w as usize).saturating_sub(w) / 2 + 1;
+                    let r = start_row + i as u16;
+                    write!(writer, "\x1b[{r};{col}H\x1b[1;38;2;255;255;255m{line}\x1b[0m")?;
+                }
+                self.subtitle_state.text_visible_rows = Some((row1, row2));
+            }
+        }
         Ok(())
     }
 }

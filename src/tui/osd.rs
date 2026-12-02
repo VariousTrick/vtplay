@@ -864,9 +864,39 @@ impl OsdState {
         active_idx: usize,
         cursor_idx: usize,
     ) -> String {
+        let title = format!("[LUT] 色彩滤镜 / 外部 .cube 列表 ({} 项)", items.len());
+        let hint = "Up/Down(j/k) 选择  Enter 应用  Esc/C 关闭";
+        let tagged: Vec<(String, bool)> = items
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i == active_idx))
+            .collect();
+        Self::render_list_overlay(term_w, term_h, &title, hint, &tagged, cursor_idx)
+    }
+
+    /// 渲染外挂字幕选择浮层（同目录 .srt 列表 + 关闭字幕）
+    pub fn render_sub_overlay(
+        term_w: u16,
+        term_h: u16,
+        items: &[(String, bool)],
+        cursor_idx: usize,
+    ) -> String {
+        let title = format!("[SUB] 外挂字幕轨道列表 ({} 项)", items.len());
+        let hint = "Up/Down(j/k) 选择  Enter 加载  Esc/S 关闭";
+        Self::render_list_overlay(term_w, term_h, &title, hint, items, cursor_idx)
+    }
+
+    fn render_list_overlay(
+        term_w: u16,
+        term_h: u16,
+        title: &str,
+        hint: &str,
+        items: &[(String, bool)],
+        cursor_idx: usize,
+    ) -> String {
         let mut out = String::with_capacity(2048);
         let max_rows = (term_h as usize).saturating_sub(6).max(4);
-        let box_w = 52usize;
+        let box_w = 56usize;
         let start_col = if term_w as usize > box_w + 4 {
             (term_w - box_w as u16) / 2
         } else {
@@ -875,12 +905,11 @@ impl OsdState {
 
         let _ = write!(
             out,
-            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} [LUT] 色彩滤镜 / 外部 .cube 列表 ({} 项) {C_RESET}",
-            items.len()
+            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} {title} {C_RESET}"
         );
         let _ = write!(
             out,
-            "\x1b[3;{start_col}H{C_TEXT_MUTED} Up/Down(j/k) 选择  Enter 应用  Esc/C 关闭{C_RESET}"
+            "\x1b[3;{start_col}H{C_TEXT_MUTED} {hint}{C_RESET}"
         );
 
         let total = items.len();
@@ -895,13 +924,12 @@ impl OsdState {
             if row_y >= term_h as usize {
                 break;
             }
-            let item = &items[idx];
+            let (item, is_active) = &items[idx];
             let is_cursor = idx == cursor_idx;
-            let is_active = idx == active_idx;
             let prefix = if is_cursor { ">" } else { " " };
-            let mark = if is_active { "*" } else { " " };
+            let mark = if *is_active { "*" } else { " " };
             let bg = if is_cursor { C_BADGE_BG } else { C_BAR_BG };
-            let fg = if is_active {
+            let fg = if *is_active {
                 C_GREEN
             } else if is_cursor {
                 C_YELLOW

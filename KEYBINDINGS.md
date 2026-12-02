@@ -25,6 +25,9 @@
 | `l` | **A-B 片段循环**三态切换（设 A → 设 B 开始循环 → 清除，进度条绿色高亮） | `ab-loop` |
 | `g` | **输入时间精确跳转**（支持 `MM:SS` / `HH:MM:SS` / 秒数，`Esc` 取消） | `goto-time` |
 | `[` / `]` | **变速不变调**（`0.20x ~ 4.00x`，默认步进 `±0.10x`，近 `1.00x` 自动吸附） | `speed-down` / `speed-up` |
+| `s` | **显示 / 隐藏外挂 `.srt` 字幕** | `sub-toggle` |
+| `S` | **打开 / 关闭外挂字幕轨道选择浮层**（手动加载同目录 `.srt`） | `sub-menu` |
+| `z` / `Z` | **字幕时间轴微调**（默认步进 `±100ms`，可在 `config.toml` 配 `delay_step`） | `sub-delay-earlier` / `sub-delay-later` |
 | `Esc` | 分层关闭当前浮层（播放列表 → 帮助浮层 → 状态栏 → 提示，防误退） | `close` |
 | `q` | 退出播放 | `quit` |
 
@@ -76,6 +79,12 @@ position = "top-left"          # 气泡位置: "top-left" / "top-right"
 bar = true                     # 快进时是否同步显示底部进度条 (false 时快进不弹底栏)
 seek_percent = true            # 跳转气泡是否同时显示百分比 (如 00:12 / 05:00 (4%))
 
+[subtitle]
+font = ""                      # 外挂字幕字体路径或字体名（仅 Kitty 模式生效，留空懒加载系统默认字体）
+font_size = 34.0               # Kitty 模式下字幕像素字号 (16.0 ~ 72.0)
+enabled = true                 # 是否在打开视频时自动加载同目录匹配的 .srt 字幕
+delay_step = 0.10              # z / Z 调整字幕延迟的默认步进（秒，0.10 即 100ms）
+
 [colors]
 toast = "#e6ebf5"              # 气泡文字默认白色
 progress = "#89dceb"           # 进度条高亮色
@@ -115,6 +124,7 @@ text = "#e6ebf5"               # 主文本色
 | `pause` / `mute` / `quit` | 暂停、静音、退出 | `"space" = "pause"` |
 | `ab-loop` / `goto-time` / `reset` / `help` / `osd` / `bottom-bar` / `close` | A-B 循环、时间输入跳转、重置、帮助、诊断面板、底栏、分层关闭 | `"l" = "ab-loop"` / `"g" = "goto-time"` |
 | `cycle-mode` / `toggle-hwdec` / `cycle-filter` / `lut-menu` | 切换渲染后端 / 运行时切换硬软解 / 轮切色彩滤镜 / 打开 LUT 列表 | `"m" = "cycle-mode"` / `"C" = "lut-menu"` |
+| `sub-toggle` / `sub-menu` / `sub-delay` / `sub-delay-earlier` / `sub-delay-later` | 开关字幕 / 字幕轨道菜单 / 显式或按步进调整字幕延迟 | `"s" = "sub-toggle"` / `"z" = "sub-delay -0.10"` |
 | `playlist` / `playlist-up` / `playlist-down` | 播放列表开关与光标移动 | `"p" = "playlist"` |
 | `playlist-tab-prev` / `playlist-tab-next` / `playlist-tab <1-3>` | 播放列表 Tab 切换 | `"shift+right" = "playlist-tab-next"` |
 | `playlist-play` / `playlist-remove` / `favorite` / `auto-next` | 播放选中、移除、收藏、切四态连播 | `"enter" = "playlist-play"` |

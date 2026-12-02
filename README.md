@@ -29,12 +29,12 @@
   - 支持 `--hwdec <auto|vaapi|cuda|vulkan|no>`（默认 `auto` 自动探测本机硬件驱动，不支持或失败时自动回退 CPU 软解，也可按 `h` 键在播放中实时切换，并在 `o` 诊断面板显示当前 `H/W` / `S/W` 状态）。
 - **TUI 交互与辅助功能**：
   - 无参数启动进入基于 `ratatui` 的交互式 TUI 启动器（支持目录浏览与右栏待播队列增删、URL 输入、播放历史与断点续播、图形化设置）。
-  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、时间输入精确跳转（`g` 键）、画面旋转与水平/垂直镜像（`r` / `M` / `V` 键）、内置高反差黑白与可配置拧色滤镜 + `~/.config/vtplay/luts/*.cube` 外部 3D LUT 按需懒加载与列表选择（`c` / `C` 键）、终端拖放路径/URL 直接播放、TOML 自定义键位与外观（`~/.config/vtplay/config.toml`）。
+  - 右侧分屏播放列表（`p` 键）、A-B 片段循环（`l` 键）、时间输入精确跳转（`g` 键）、画面旋转与水平/垂直镜像（`r` / `M` / `V` 键）、内置高反差黑白与可配置拧色滤镜 + `~/.config/vtplay/luts/*.cube` 外部 3D LUT 按需懒加载与列表选择（`c` / `C` 键）、外挂 `.srt` 字幕（自动匹配 / `--sub` / `S` 键选轨 / `s` 键开关 / `z`/`Z` 按 100ms 微调，Kitty 下支持自定义像素字体与字号，无字幕零开销）、终端拖放路径/URL 直接播放、TOML 自定义键位与外观（`~/.config/vtplay/config.toml`）。
   - RAII 终端守卫：正常退出、`Ctrl+C` 或 Panic 时自动恢复备用屏与光标状态。
 
 ### 当前限制（未实现）
 - **仅定位为终端视频播放器/预览器（不支持纯音频）**：未包含视频流的纯音频文件（如 `.mp3`/`.flac`）无法播放。
-- **暂不支持字幕、HDR 色调映射与多音轨切换**：尚未接入 SRT/ASS 字幕渲染、HDR→SDR 映射与音轨选择。
+- **暂不支持内嵌字幕 / ASS 特效 / VTT、HDR 色调映射与多音轨切换**：目前外挂字幕仅支持 `.srt` 格式，尚未接入 MKV/MP4 内嵌字幕流、ASS/VTT、HDR→SDR 映射与音轨选择。
 - **错误诊断与序列化**：历史记录/收藏夹仍使用轻量手写解析，部分 I/O 失败会静默回退为空状态。
 
 ---
@@ -100,6 +100,7 @@ src/
 ├── app.rs                   # 主播放循环、帧调度、输入处理与模式切换
 ├── config.rs                # CLI 参数与 RenderMode 定义
 ├── error.rs                 # VtplayError 错误类型
+├── subtitle.rs              # 外挂 .srt 字幕解析、CJK 避头尾换行与 PTS 同步
 ├── audio/
 │   ├── decoder.rs           # FFmpeg 音频解码与 SwrContext 重采样
 │   ├── player.rs            # cpal/PulseAudio 输出、延迟统计与 Seek 重置

@@ -6,6 +6,7 @@ mod core;
 mod error;
 mod logger;
 mod render;
+mod subtitle;
 mod tui;
 
 use app::App;

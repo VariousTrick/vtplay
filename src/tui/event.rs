@@ -72,6 +72,15 @@ pub enum PlayerAction {
     SpeedUp,
     SpeedDown,
     SpeedReset,
+    /// 开关外挂字幕 (s)
+    ToggleSubtitles,
+    /// 打开 / 关闭外挂字幕选择列表 (S)
+    ToggleSubMenu,
+    /// 调整外挂字幕时间延迟（秒，正数为推迟，负数为提前）
+    SubDelay(f64),
+    /// 按默认步进提前 / 推迟字幕（跟随 config.toml [subtitle].delay_step，默认 100ms）
+    SubDelayEarlier,
+    SubDelayLater,
     /// 退出播放
     Quit,
     /// 无需响应的按键
@@ -303,6 +312,14 @@ pub fn parse_action(spec: &str) -> Option<PlayerAction> {
         "prev" => Some(PlayerAction::PrevTrack),
         "ab-loop" => Some(PlayerAction::AbLoop),
         "goto-time" => Some(PlayerAction::GotoTime),
+        "sub-toggle" | "subtitle" => Some(PlayerAction::ToggleSubtitles),
+        "sub-menu" | "subtitles" => Some(PlayerAction::ToggleSubMenu),
+        "sub-delay-earlier" => Some(PlayerAction::SubDelayEarlier),
+        "sub-delay-later" => Some(PlayerAction::SubDelayLater),
+        "sub-delay" => {
+            let delta = arg?.trim_start_matches('+').parse::<f64>().ok()?;
+            Some(PlayerAction::SubDelay(delta))
+        }
         "speed" => {
             let raw = arg?;
             if let Some(exact) = raw.strip_prefix('=') {
@@ -367,6 +384,12 @@ pub fn format_action(action: PlayerAction) -> String {
         PlayerAction::SpeedUp => "speed-up".to_string(),
         PlayerAction::SpeedDown => "speed-down".to_string(),
         PlayerAction::SpeedReset => "speed-reset".to_string(),
+        PlayerAction::ToggleSubtitles => "sub-toggle".to_string(),
+        PlayerAction::ToggleSubMenu => "sub-menu".to_string(),
+        PlayerAction::SubDelay(d) if d >= 0.0 => format!("sub-delay +{d:.2}"),
+        PlayerAction::SubDelay(d) => format!("sub-delay {d:.2}"),
+        PlayerAction::SubDelayEarlier => "sub-delay-earlier".to_string(),
+        PlayerAction::SubDelayLater => "sub-delay-later".to_string(),
         PlayerAction::Quit => "quit".to_string(),
         PlayerAction::None => "none".to_string(),
     }
@@ -421,6 +444,12 @@ pub fn describe_action(action: PlayerAction) -> String {
         PlayerAction::SpeedUp => "播放加速 (按默认步进)".to_string(),
         PlayerAction::SpeedDown => "播放减速 (按默认步进)".to_string(),
         PlayerAction::SpeedReset => "重置 1.0x 倍速".to_string(),
+        PlayerAction::ToggleSubtitles => "显示 / 隐藏外挂字幕".to_string(),
+        PlayerAction::ToggleSubMenu => "打开 / 关闭字幕轨道菜单".to_string(),
+        PlayerAction::SubDelay(d) if d >= 0.0 => format!("字幕延迟 +{d:.2}s"),
+        PlayerAction::SubDelay(d) => format!("字幕提前 {:.2}s", d.abs()),
+        PlayerAction::SubDelayEarlier => "字幕提前 (按默认步进)".to_string(),
+        PlayerAction::SubDelayLater => "字幕延迟 (按默认步进)".to_string(),
         PlayerAction::Quit => "退出播放器".to_string(),
         PlayerAction::None => "无动作".to_string(),
     }
@@ -496,6 +525,10 @@ impl Default for KeyMap {
             (KeyCombo::new(Char('g')), PlayerAction::GotoTime),
             (KeyCombo::new(Char('[')), PlayerAction::SpeedDown),
             (KeyCombo::new(Char(']')), PlayerAction::SpeedUp),
+            (KeyCombo::new(Char('s')), PlayerAction::ToggleSubtitles),
+            (KeyCombo::new(Char('S')), PlayerAction::ToggleSubMenu),
+            (KeyCombo::new(Char('z')), PlayerAction::SubDelayEarlier),
+            (KeyCombo::new(Char('Z')), PlayerAction::SubDelayLater),
         ];
         Self { bindings }
     }

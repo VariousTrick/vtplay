@@ -287,6 +287,14 @@ pub struct AppSettings {
     pub osd_bar: bool,
     /// 跳转气泡是否同时显示视频百分比
     pub osd_seek_percent: bool,
+    /// 外挂字幕像素字体路径或字体名（仅 Kitty 模式生效；留空则懒加载系统默认字体）
+    pub sub_font: String,
+    /// 外挂字幕像素字体大小（仅 Kitty 模式生效，默认 34.0）
+    pub sub_font_size: f32,
+    /// 启动播放时是否自动加载同目录匹配的外挂字幕
+    pub sub_enabled: bool,
+    /// 字幕延迟调节默认步进（秒，默认 0.10 即 100ms，可设为 0.05~2.0）
+    pub sub_delay_step: f32,
     /// 可自定义文字/进度条配色
     pub colors: ColorTheme,
     /// 自定义按键映射（未覆盖项使用默认键位）
@@ -322,6 +330,10 @@ impl Default for AppSettings {
             osd_position: OsdPosition::TopLeft,
             osd_bar: true,
             osd_seek_percent: true,
+            sub_font: String::new(),
+            sub_font_size: 34.0,
+            sub_enabled: true,
+            sub_delay_step: 0.10,
             colors: ColorTheme::default(),
             keymap: KeyMap::default(),
             custom_key_overrides: Vec::new(),
@@ -409,6 +421,12 @@ impl AppSettings {
         out.push_str(&format!("position = \"{}\"\n", self.osd_position.as_str()));
         out.push_str(&format!("bar = {}\n", self.osd_bar));
         out.push_str(&format!("seek_percent = {}\n\n", self.osd_seek_percent));
+
+        out.push_str("[subtitle]\n");
+        out.push_str(&format!("font = \"{}\"\n", self.sub_font));
+        out.push_str(&format!("font_size = {:.1}\n", self.sub_font_size));
+        out.push_str(&format!("enabled = {}\n", self.sub_enabled));
+        out.push_str(&format!("delay_step = {:.2}\n\n", self.sub_delay_step));
 
         out.push_str("[colors]\n");
         out.push_str(&format!("toast = \"{}\"\n", self.colors.toast));
@@ -600,6 +618,27 @@ impl AppSettings {
                     "seek_percent" => {
                         if let Some(b) = parse_bool_val(val) {
                             settings.osd_seek_percent = b;
+                        }
+                    }
+                    _ => {}
+                },
+                "subtitle" => match key.as_str() {
+                    "font" => {
+                        settings.sub_font = unquote_toml(val);
+                    }
+                    "font_size" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            settings.sub_font_size = v.clamp(16.0, 72.0);
+                        }
+                    }
+                    "enabled" => {
+                        if let Some(b) = parse_bool_val(val) {
+                            settings.sub_enabled = b;
+                        }
+                    }
+                    "delay_step" => {
+                        if let Ok(v) = val.parse::<f32>() {
+                            settings.sub_delay_step = v.clamp(0.05, 2.0);
                         }
                     }
                     _ => {}
