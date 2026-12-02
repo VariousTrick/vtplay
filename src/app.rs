@@ -107,7 +107,7 @@ impl App {
         osd.transform_label = if default_transform.is_identity() {
             None
         } else {
-            Some(default_transform.label())
+            Some(default_transform.label_for(lang))
         };
         if let Some(ref lut_path) = effective_config.lut_file {
             if let Err(err) = render_engine.load_filter_lut(lut_path) {
@@ -239,7 +239,7 @@ impl App {
                 self.osd_state.transform_label = if self.default_transform.is_identity() {
                     None
                 } else {
-                    Some(self.default_transform.label())
+                    Some(self.default_transform.label_for(self.lang))
                 };
             }
             self.current_seek_gen = 0;
@@ -1610,10 +1610,10 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label())
+                        Some(tf.label_for(self.lang))
                     };
                     self.osd_state
-                        .trigger_notice(self.i18n().notice_rotation(&tf.label()));
+                        .trigger_notice(self.i18n().notice_rotation(&tf.label_for(self.lang)));
                 }
                 PlayerAction::ToggleFlipH => {
                     let tf = self.render_engine.toggle_flip_h();
@@ -1621,9 +1621,11 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label())
+                        Some(tf.label_for(self.lang))
                     };
-                    let msg = self.i18n().tr_fmt("notice.flip_h", &[("label", &tf.label())]);
+                    let msg = self
+                        .i18n()
+                        .tr_fmt("notice.flip_h", &[("label", &tf.label_for(self.lang))]);
                     self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::ToggleFlipV => {
@@ -1632,9 +1634,11 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label())
+                        Some(tf.label_for(self.lang))
                     };
-                    let msg = self.i18n().tr_fmt("notice.flip_v", &[("label", &tf.label())]);
+                    let msg = self
+                        .i18n()
+                        .tr_fmt("notice.flip_v", &[("label", &tf.label_for(self.lang))]);
                     self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::ToggleOsd => {
@@ -1665,7 +1669,7 @@ impl App {
                     self.osd_state.transform_label = if self.default_transform.is_identity() {
                         None
                     } else {
-                        Some(self.default_transform.label())
+                        Some(self.default_transform.label_for(self.lang))
                     };
                     self.speed = 1.0;
                     self.clock.set_speed(1.0);

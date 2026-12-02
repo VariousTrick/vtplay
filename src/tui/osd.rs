@@ -651,7 +651,7 @@ impl OsdState {
                     "Kitty (Base64)"
                 }
             }
-            RenderMode::Sixel => "Sixel (216色)",
+            RenderMode::Sixel => I18n(self.lang).tr("osd.mode_sixel_diag"),
             RenderMode::Sextant => "Sextant (2×3)",
             RenderMode::HalfBlock => "HalfBlock",
             RenderMode::Braille => "Braille (2×4)",
@@ -829,7 +829,7 @@ impl OsdState {
             OsdPopupKind::Mode(mode) => {
                 let desc = match mode {
                     RenderMode::Kitty => "Kitty GPU",
-                    RenderMode::Sixel => "Sixel 像素",
+                    RenderMode::Sixel => I18n(self.lang).tr("osd.mode_sixel_toast"),
                     RenderMode::Sextant => "Sextant 2x3",
                     RenderMode::HalfBlock => "HalfBlock",
                     RenderMode::Braille => "Braille 2x4",

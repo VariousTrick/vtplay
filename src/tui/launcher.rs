@@ -321,7 +321,7 @@ impl Launcher {
                     KeyCode::Backspace | KeyCode::Left => {
                         if let Some(parent) = current_dir.parent() {
                             let parent_buf = parent.to_path_buf();
-                            let new_entries = Self::read_directory(&parent_buf);
+                            let new_entries = Self::read_directory(&parent_buf, self.settings.language.resolve());
                             *current_dir = parent_buf;
                             *entries = new_entries;
                             *selected = 0;
@@ -333,7 +333,7 @@ impl Launcher {
                             let item = &entries[*selected];
                             if item.is_dir {
                                 let new_dir = item.path.clone();
-                                let new_entries = Self::read_directory(&new_dir);
+                                let new_entries = Self::read_directory(&new_dir, self.settings.language.resolve());
                                 *current_dir = new_dir;
                                 *entries = new_entries;
                                 *selected = 0;
@@ -589,7 +589,7 @@ impl Launcher {
             }
             1 => {
                 let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                let entries = Self::read_directory(&current_dir);
+                let entries = Self::read_directory(&current_dir, self.settings.language.resolve());
                 self.screen = LauncherScreen::FileBrowser {
                     current_dir,
                     entries,
@@ -618,14 +618,15 @@ impl Launcher {
         Ok(KeyOutcome::Continue)
     }
 
-    fn read_directory(dir: &Path) -> Vec<DirEntryItem> {
+    fn read_directory(dir: &Path, lang: crate::i18n::Lang) -> Vec<DirEntryItem> {
+        let i18n = crate::i18n::I18n(lang);
         let mut result = Vec::new();
 
         if let Some(parent) = dir.parent() {
             result.push(DirEntryItem {
                 is_dir: true,
                 is_parent: true,
-                name: ".. (返回上一级目录)".into(),
+                name: i18n.tr("launcher.browser_parent_dir").into(),
                 path: parent.to_path_buf(),
                 size_str: "-".into(),
             });
@@ -654,7 +655,7 @@ impl Launcher {
                         is_parent: false,
                         name: format!("{name}/"),
                         path,
-                        size_str: "<目录>".into(),
+                        size_str: i18n.tr("launcher.browser_dir_tag").into(),
                     });
                 } else if ft.is_file() {
                     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {

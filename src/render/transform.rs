@@ -68,19 +68,25 @@ impl VideoTransform {
     }
 
     /// 格式化用于诊断面板与提示的简短描述
+    #[allow(dead_code)]
     pub fn label(self) -> String {
+        self.label_for(crate::i18n::Lang::ZhCn)
+    }
+
+    pub fn label_for(self, lang: crate::i18n::Lang) -> String {
+        let i18n = crate::i18n::I18n(lang);
         if self.is_identity() {
-            return "正常 (0°)".to_string();
+            return "0°".to_string();
         }
         let mut parts = Vec::new();
         if self.rotation != Rotation::Deg0 {
             parts.push(format!("{}°", self.rotation.degrees()));
         }
         if self.flip_h {
-            parts.push("水平镜像".to_string());
+            parts.push(i18n.tr("osd.flip_h_label").to_string());
         }
         if self.flip_v {
-            parts.push("垂直翻转".to_string());
+            parts.push(i18n.tr("osd.flip_v_label").to_string());
         }
         parts.join(" + ")
     }
