@@ -7,10 +7,10 @@
 ## 1. 命令格式
 
 ```text
-vtplay [OPTIONS] [FILE]
+vtplay [OPTIONS] [FILES]...
 ```
 
-不传 `[FILE]` 直接运行 `vtplay`，将进入基于 `ratatui` 的交互式 TUI 启动器（支持网络直链输入、双栏本地文件浏览与队列管理、播放历史续播、图形化设置）。
+不传 `[FILES]` 直接运行 `vtplay`，将进入基于 `ratatui` 的交互式 TUI 启动器（支持网络直链输入、双栏本地文件浏览与队列管理、播放历史续播、双分类设置中心）。
 
 ---
 
@@ -18,8 +18,10 @@ vtplay [OPTIONS] [FILE]
 
 | 参数 | 短选项 | 取值 / 类型 | 默认值 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `[FILE]` | - | 路径或 URL | 无（进启动器） | 本地媒体文件路径、目录或 `http://` / `https://` / `rtsp://` / `rtmp://` 直链 |
+| `[FILES]...` | - | 路径或 URL（可多个） | 无（进启动器） | 1 个或多个本地媒体路径、目录或网络直链；CLI 默认仅播传入目标，播完即退出 |
 | `--start` | - | `<SECONDS>` (`f64`) | 无 | 从指定秒数开始播放（可用于跳过片头或手动续播） |
+| `--end` | - | `<SECONDS>` (`f64`) | 无 | 播放到视频时间轴指定秒数时自动退出 |
+| `--duration` | - | `<SECONDS>` (`f64`) | 无 | 从起播点起算最多播放指定秒数后自动退出 |
 | `--mode` | `-m` | `auto` / `kitty` / `sixel` / `sextant` / `half-block` / `braille` / `ascii` | 跟随配置（初始 `auto`） | 初始渲染模式；`sixel`/`kitty` 不支持时自动提示并回退 |
 | `--filter` | `-f` | `original` / `noir-bw` / `custom-hue` | `original` | 初始内置色彩风格滤镜（播放中可按 `c` 轮换，含 `~/.config/vtplay/luts/*.cube`） |
 | `--lut` | - | `<FILE>` | 无 | 直接加载指定路径的外部 `.cube` 3D LUT 调色文件 |
@@ -29,7 +31,10 @@ vtplay [OPTIONS] [FILE]
 | `--flip-v` | - | 开关 | `false` | 初始开启垂直翻转 |
 | `--volume` | - | `<VOLUME>` (`f32`) | 跟随配置（初始 `1.0`） | 初始音量（范围 `0.0` ~ `2.0`） |
 | `--mute` | - | 开关 | `false` | 静音启动 |
-| `--loop` | `-l` | 开关 | `false` | 循环播放当前媒体 |
+| `--loop` | `-l` | 开关 | `false` | 循环播放（单文件为单曲循环，多文件/目录为列表循环） |
+| `--loop-mode` | - | `stop` / `sequential` / `playlist` / `single` | 单文件 `stop`，多文件/目录 `sequential` | 显式覆盖 CLI 循环/连播策略 |
+| `--scan-dir` | - | 开关 | `false` | 传入单个本地视频时，显式扫描同目录视频加入播放队列 |
+| `--no-history` | - | 开关 | `false` | 本次播放不写入播放历史记录（适合脚本预览/临时试看） |
 | `--no-audio` | - | 开关 | `false` | 禁用音频输出（无声视频或仅测画面时使用，时钟回退单调时钟） |
 | `--hwdec` | - | `auto` / `vaapi` / `cuda` / `vulkan` / `no` | 跟随配置（初始 `auto`） | 硬件解码偏好；`auto` 按顺序探测可用硬件驱动，不可用或编码不支持时自动回退 CPU 软解 |
 | `--no-hwaccel` | - | 开关 | `false` | 强制禁用硬件加速（等价于 `--hwdec no`） |
@@ -67,7 +72,13 @@ vtplay /path/to/video.mp4 -m half-block --hwdec no
 # 4. 指定 VA-API 硬解并输出调试日志到 /tmp/vtplay.log
 vtplay /path/to/video.mp4 --hwdec vaapi --log /tmp/vtplay.log
 
-# 5. 导出默认配置文件模板
+# 5. 指定播放多个视频并依次播完退出
+vtplay ep01.mp4 ep02.mp4
+
+# 6. 从 40 秒起播 15 秒后自动退出（且不写历史记录）
+vtplay demo.mp4 --start 40 --duration 15 --no-history
+
+# 7. 导出默认配置文件模板
 vtplay --dump-config > ~/.config/vtplay/config.toml
 ```
 

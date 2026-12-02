@@ -3,7 +3,7 @@ mod input;
 mod playback;
 mod render;
 
-use crate::config::{Config, RenderMode};
+use crate::config::{CliLoopMode, Config, RenderMode};
 use crate::core::clock::MasterClock;
 use crate::error::{Result, VtplayError};
 use crate::i18n::{I18n, Lang};
@@ -42,14 +42,15 @@ pub struct App {
     last_ab_jump_at: Option<Instant>,
     default_transform: crate::render::transform::VideoTransform,
     auto_mode: bool,
+    session_loop_mode: LoopMode,
 }
 
 impl App {
     #[allow(dead_code)]
     pub fn new(config: Config) -> Self {
         let queue = config
-            .file
-            .as_ref()
+            .files
+            .first()
             .map(|f| {
                 vec![PlaylistEntry::from_path_or_url(
                     f.to_string_lossy().to_string(),
@@ -140,6 +141,28 @@ impl App {
         }
         osd.filter_label = render_engine.active_filter_label();
 
+        let session_loop_mode = match effective_config.loop_mode {
+            Some(CliLoopMode::Stop) => LoopMode::StopAtEnd,
+            Some(CliLoopMode::Sequential) => LoopMode::Sequential,
+            Some(CliLoopMode::Playlist) => LoopMode::LoopPlaylist,
+            Some(CliLoopMode::Single) => LoopMode::LoopSingle,
+            None if effective_config.loop_playback => {
+                if queue.len() <= 1 {
+                    LoopMode::LoopSingle
+                } else {
+                    LoopMode::LoopPlaylist
+                }
+            }
+            None if effective_config.cli_exit_on_finish => {
+                if queue.len() <= 1 {
+                    LoopMode::StopAtEnd
+                } else {
+                    LoopMode::Sequential
+                }
+            }
+            None => settings.loop_mode,
+        };
+
         Self {
             render_engine,
             config: effective_config,
@@ -164,6 +187,7 @@ impl App {
             last_ab_jump_at: None,
             default_transform,
             auto_mode,
+            session_loop_mode,
         }
     }
 
@@ -183,7 +207,7 @@ impl App {
         let mut current_entry = if let Some(idx) = self.playlist.playing_idx {
             self.playlist.queue.get(idx).cloned()
         } else {
-            self.config.file.as_ref().map(|f| {
+            self.config.files.first().map(|f| {
                 PlaylistEntry::from_path_or_url(f.to_string_lossy().to_string(), self.config.start)
             })
         }
@@ -218,7 +242,9 @@ impl App {
                     }
                 };
             last_result = (last_pts, duration);
-            HistoryManager::record(&current_entry.url_or_path, last_pts, duration);
+            if !self.config.no_history {
+                HistoryManager::record(&current_entry.url_or_path, last_pts, duration);
+            }
             self.playlist.refresh_caches();
 
             if let Some(next_entry) = self.pending_switch.take() {
@@ -314,7 +340,7 @@ impl App {
     }
 
     fn next_eof_entry(&mut self, current_entry: &PlaylistEntry) -> Option<PlaylistEntry> {
-        match self.settings.loop_mode {
+        match self.session_loop_mode {
             LoopMode::StopAtEnd => None,
             LoopMode::Sequential => self.playlist.step_track(1).map(|(_, e)| e),
             LoopMode::LoopPlaylist => self.playlist.step_track(1).map(|(_, e)| e).or_else(|| {

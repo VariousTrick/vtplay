@@ -397,10 +397,13 @@ impl App {
                 });
             }
             PlayerAction::ToggleAutoNext => {
-                self.settings.loop_mode = self.settings.loop_mode.next();
-                self.settings.auto_next = self.settings.loop_mode != LoopMode::StopAtEnd;
-                let _ = self.settings.save();
-                let msg = match self.settings.loop_mode {
+                self.session_loop_mode = self.session_loop_mode.next();
+                if !self.config.cli_exit_on_finish {
+                    self.settings.loop_mode = self.session_loop_mode;
+                    self.settings.auto_next = self.settings.loop_mode != LoopMode::StopAtEnd;
+                    let _ = self.settings.save();
+                }
+                let msg = match self.session_loop_mode {
                     LoopMode::StopAtEnd => self.i18n().tr("notice.loop_mode_stop"),
                     LoopMode::Sequential => self.i18n().tr("notice.loop_mode_seq"),
                     LoopMode::LoopPlaylist => self.i18n().tr("notice.loop_mode_all"),
@@ -673,11 +676,6 @@ impl App {
     }
 
     fn handle_toggle_subtitles(&mut self) {
-        if self.subtitle_state.tracks.is_empty() {
-            self.osd_state
-                .trigger_notice(self.i18n().sub_none_detected());
-            return;
-        }
         if self.subtitle_state.is_active() {
             self.subtitle_state.disable_track();
             self.needs_paused_redraw = true;
@@ -685,7 +683,15 @@ impl App {
                 .trigger_notice(self.i18n().sub_disabled_notice());
             return;
         }
-        let idx = self.subtitle_state.active_track.unwrap_or(0);
+        let Some(idx) = self
+            .subtitle_state
+            .active_track
+            .or_else(|| (self.subtitle_state.matched_count > 0).then_some(0))
+        else {
+            self.osd_state
+                .trigger_notice(self.i18n().sub_none_detected());
+            return;
+        };
         match self.subtitle_state.select_track(idx) {
             Ok(count) => {
                 self.needs_paused_redraw = true;

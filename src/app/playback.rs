@@ -187,6 +187,13 @@ impl App {
         self.needs_paused_redraw = false;
         let mut final_pts = start_opt.unwrap_or(0.0);
         let mut reached_eof = false;
+        let start_base = start_opt.unwrap_or(0.0);
+        let end_limit = self.config.end.map(|e| e.max(0.0));
+        let dur_limit = self.config.duration.map(|d| start_base + d.max(0.0));
+        let stop_at_pts = match (end_limit, dur_limit) {
+            (Some(e), Some(d)) => Some(e.min(d)),
+            (a, b) => a.or(b),
+        };
 
         while self.running && self.pending_switch.is_none() {
             // 1. 处理用户键盘事件
@@ -287,6 +294,10 @@ impl App {
 
             let current_pts = audio_pts.unwrap_or(frame.pts);
             final_pts = current_pts;
+            if stop_at_pts.is_some_and(|limit| current_pts >= limit) {
+                self.running = false;
+                break;
+            }
             self.check_ab_loop_jump(current_pts, &pipeline);
 
             self.render_frame_and_hud(
@@ -335,6 +346,7 @@ impl App {
         } else {
             self.subtitle_state.cues.clear();
             self.subtitle_state.tracks.clear();
+            self.subtitle_state.matched_count = 0;
             self.subtitle_state.active_track = None;
             self.subtitle_state.invalidate_cache();
         }

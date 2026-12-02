@@ -55,6 +55,7 @@ pub fn is_subtitle_file(path: &Path) -> bool {
 #[derive(Debug, Clone)]
 pub struct SubtitleState {
     pub tracks: Vec<PathBuf>,
+    pub matched_count: usize,
     pub active_track: Option<usize>,
     pub cues: Vec<SubtitleCue>,
     pub enabled: bool,
@@ -70,6 +71,7 @@ impl Default for SubtitleState {
     fn default() -> Self {
         Self {
             tracks: Vec::new(),
+            matched_count: 0,
             active_track: None,
             cues: Vec::new(),
             enabled: true,
@@ -111,6 +113,7 @@ impl SubtitleState {
         auto_enable: bool,
     ) -> Option<SubError> {
         self.tracks.clear();
+        self.matched_count = 0;
         self.active_track = None;
         self.cues.clear();
         self.delay_secs = 0.0;
@@ -136,6 +139,7 @@ impl SubtitleState {
         }
         // 也把同目录其它 .srt 列入候选供 S 键手动切换（但不自动选中非同名文件）
         let auto_match_count = candidates.len();
+        self.matched_count = auto_match_count;
         if let Some(parent) = video_path.parent() {
             for p in scan_dir_srt(parent) {
                 if !candidates.contains(&p) {
@@ -628,5 +632,25 @@ mod tests {
         assert_eq!(err, SubError::InvalidUtf8);
         assert!(err.format_message(I18n(crate::i18n::Lang::ZhCn)).contains("UTF-8"));
         assert!(err.format_message(I18n(crate::i18n::Lang::EnUs)).contains("UTF-8"));
+    }
+
+    #[test]
+    fn test_unrelated_srt_in_same_dir_does_not_auto_match() {
+        let dir = std::env::temp_dir().join("vtplay_test_sub_unrelated");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("scenic.mp4");
+        let other_srt = dir.join("other_movie.srt");
+        fs::write(&video, b"").unwrap();
+        fs::write(&other_srt, "1\n00:00:01,000 --> 00:00:03,000\nhi\n").unwrap();
+
+        let mut st = SubtitleState::new(true);
+        assert!(st.load_for_video(&video, None, true).is_none());
+        assert_eq!(st.matched_count, 0);
+        assert_eq!(st.tracks.len(), 1);
+        assert_eq!(st.active_track, None);
+        assert!(!st.is_active());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

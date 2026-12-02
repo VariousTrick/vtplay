@@ -4,6 +4,24 @@
 
 ---
 
+## [Unreleased] - 2026-12-02
+
+### 🧩 架构拆分 + CLI 契约重构 + Seek 竞态修复
+- **应用控制器模块化（`src/app/`）**：
+  - 将原 `src/app.rs` 按职责拆分为 `mod.rs`（初始化/协议探测/外层列表协调）、`playback.rs`（单曲循环与 `LayoutState` 统一布局同步）、`input.rs`（弹窗早返回拦截与动作分发）与 `render.rs`（布局计算、OSD 与外挂字幕渲染）。
+- **双分类设置中心与 `--dump-config`**：
+  - 启动器设置页拆分为 **[1] 播放器设置** 与 **[2] 按键配置** 两个独立分类（`Tab` / `1` / `2` 切换），补齐默认方向/镜像、最大帧率上限、字幕开关与字号、字幕延迟步进与一键重置 `[keys]`；
+  - 新增 `--dump-config` 输出干净的默认 `config.toml` 模板，并在 `KEYBINDINGS.md` 补全全部配置字段参考表。
+- **CLI 多文件播放与退出控制（`src/config.rs`、`src/main.rs`）**：
+  - 位置参数升级为 `[FILES]...`，CLI 传单文件默认只播当前文件并在播完后直接退出，传多文件或目录按序播完后退出；
+  - 新增 `--scan-dir`、`--loop-mode <stop|sequential|playlist|single>`、`--end <SECONDS>`、`--duration <SECONDS>` 与 `--no-history`。
+- **字幕与 Seek 修复**：
+  - 修正无匹配字幕时按 `s` 误加载同目录其他视频 `.srt` 的问题（`s` 仅开关匹配或已手动选择过的轨道，其他 `.srt` 仍可在 `S` 菜单手动选用）；
+  - 修复 `AudioCmd::HardSeek` 与 `VideoCmd::Seek` 清空通道时误丢新世代数据包导致断点回退卡住的线程竞态；
+  - 为 `log` 启用 `release_max_level_info`，Release 构建编译期裁剪 `debug`/`trace` 日志。
+
+---
+
 ## [0.3.10] - 2026-12-02
 
 ### 💬 外挂 `.srt` 字幕 + 中/英双语本地化 + Kitty OSD 字体优化

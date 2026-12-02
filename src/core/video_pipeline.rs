@@ -77,7 +77,17 @@ pub(crate) fn run_video_worker(
                     staging_packets.clear();
                     // 尚未收到新段落首个关键帧前，标记为 INFINITY，避免误判命中回看缓存
                     earliest_cache_pts.store(f64::INFINITY.to_bits(), Ordering::Relaxed);
-                    while packet_rx.try_recv().is_ok() {}
+                    while let Ok((ep, pkt_opt)) = packet_rx.try_recv() {
+                        if ep >= current_demux_epoch {
+                            staging_packets.push_back(StagedPacket {
+                                epoch: ep,
+                                packet: pkt_opt,
+                                counted_in_buffered: true,
+                            });
+                        } else if let Some(pkt) = pkt_opt {
+                            sub_buffered_bytes(&buffered_bytes, pkt.size());
+                        }
+                    }
                     let (lock, cvar) = &*frame_queue;
                     let mut q = lock.lock().unwrap();
                     q.clear();

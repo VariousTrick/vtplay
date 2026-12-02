@@ -87,17 +87,34 @@ impl HwdecMode {
     }
 }
 
+/// CLI 循环策略覆盖项
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliLoopMode {
+    Stop,
+    Sequential,
+    Playlist,
+    Single,
+}
+
 /// vtplay 命令行参数定义
 #[derive(Debug, Parser, Clone)]
 #[command(name = "vtplay", version, about = "高性能多模式终端视频播放器", long_about = None)]
 pub struct Config {
-    /// 视频文件路径、目录或网络直链（留空则进入交互式 TUI 启动器菜单）
-    #[arg(value_name = "FILE")]
-    pub file: Option<PathBuf>,
+    /// 视频文件路径、目录或网络直链（支持多个；留空则进入交互式 TUI 启动器菜单）
+    #[arg(value_name = "FILES")]
+    pub files: Vec<PathBuf>,
 
     /// 指定起始播放时间（秒，用于断点续播）
     #[arg(long = "start", value_name = "SECONDS")]
     pub start: Option<f64>,
+
+    /// 指定结束播放时间点（秒，到达后自动退出）
+    #[arg(long = "end", value_name = "SECONDS")]
+    pub end: Option<f64>,
+
+    /// 指定最长播放时长（秒，从起播点起算，到达后自动退出）
+    #[arg(long = "duration", value_name = "SECONDS")]
+    pub duration: Option<f64>,
 
     /// 初始渲染模式 (auto, kitty, sixel, half-block, braille, ascii)；未显式指定时跟随 config.toml
     #[arg(short = 'm', long = "mode", value_enum)]
@@ -135,9 +152,25 @@ pub struct Config {
     #[arg(long = "mute", default_value_t = false)]
     pub mute: bool,
 
-    /// 循环播放
+    /// 循环播放（单文件为单曲循环，多文件/目录为列表循环）
     #[arg(short = 'l', long = "loop", default_value_t = false)]
     pub loop_playback: bool,
+
+    /// 显式指定 CLI 循环模式 (stop, sequential, playlist, single)
+    #[arg(long = "loop-mode", value_enum)]
+    pub loop_mode: Option<CliLoopMode>,
+
+    /// 传入单个本地视频时自动扫描同目录视频加入播放队列（CLI 默认关闭）
+    #[arg(long = "scan-dir", default_value_t = false)]
+    pub scan_dir: bool,
+
+    /// 本次播放不写入播放历史记录
+    #[arg(long = "no-history", default_value_t = false)]
+    pub no_history: bool,
+
+    /// 内部标记：是否由命令行直接传入播放目标（CLI 默认播完队列即退出）
+    #[arg(skip)]
+    pub cli_exit_on_finish: bool,
 
     /// 禁用音频输出
     #[arg(long = "no-audio", default_value_t = false)]

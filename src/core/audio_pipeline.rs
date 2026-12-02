@@ -66,8 +66,12 @@ pub(crate) fn run_audio_worker(
                             sub_buffered(&buffered_bytes, pkt.size());
                         }
                     }
-                    while let Ok((_, _, pkt)) = packet_rx.try_recv() {
-                        sub_buffered(&buffered_bytes, pkt.size());
+                    while let Ok((ep, pkt_pts, pkt)) = packet_rx.try_recv() {
+                        if ep >= current_epoch {
+                            staging_packets.push_back((ep, pkt_pts, pkt, true));
+                        } else {
+                            sub_buffered(&buffered_bytes, pkt.size());
+                        }
                     }
                     player.seek_to(pts);
                     awaiting_video_snap = true;

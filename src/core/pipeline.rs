@@ -289,7 +289,9 @@ impl PlaybackPipeline {
             while let Ok(cmd) = cmd_rx.try_recv() {
                 match cmd {
                     DemuxCmd::Seek(pts, generation) => {
-                        let _ = demuxer.seek(pts);
+                        if let Err(err) = demuxer.seek(pts) {
+                            log::warn!("DemuxCmd::Seek({pts:.2}s, gen={generation}) 失败: {err}");
+                        }
                         is_eof.store(false, Ordering::SeqCst);
                         demux_sent_eof = false;
                         current_gen = generation;
