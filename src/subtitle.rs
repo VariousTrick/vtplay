@@ -1,8 +1,29 @@
 // 外挂字幕解析、自动发现、CJK 标点避头尾换行与按 PTS 同步状态管理模块
 use crate::config::RenderMode;
+use crate::i18n::I18n;
 use crate::tui::text_width::{char_width, str_width, truncate_to_width};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// 字幕加载与校验结构化错误（与自然语言解耦，由展示层按当前语言格式化）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubError {
+    NotFound(PathBuf),
+    UnsupportedExtension,
+    InvalidUtf8,
+    ReadFailed(String),
+}
+
+impl SubError {
+    pub fn format_message(&self, i18n: I18n) -> String {
+        match self {
+            Self::NotFound(p) => i18n.sub_err_not_found(&p.display().to_string()),
+            Self::UnsupportedExtension => i18n.sub_err_unsupported_ext().to_string(),
+            Self::InvalidUtf8 => i18n.sub_err_not_utf8().to_string(),
+            Self::ReadFailed(detail) => i18n.sub_err_read(detail),
+        }
+    }
+}
 
 /// 单条字幕 Cue（时间单位：秒）
 #[derive(Debug, Clone, PartialEq)]
@@ -82,13 +103,13 @@ impl SubtitleState {
         self.text_visible_rows = None;
     }
 
-    /// 为当前视频自动发现同目录匹配字幕，或加载 `--sub` 显式指定的字幕；失败时返回可读错误提示
+    /// 为当前视频自动发现同目录匹配字幕，或加载 `--sub` 显式指定的字幕；失败时返回结构化错误
     pub fn load_for_video(
         &mut self,
         video_path: &Path,
         explicit_sub: Option<&Path>,
         auto_enable: bool,
-    ) -> Option<String> {
+    ) -> Option<SubError> {
         self.tracks.clear();
         self.active_track = None;
         self.cues.clear();
@@ -100,7 +121,7 @@ impl SubtitleState {
 
         if let Some(sub) = explicit_sub {
             if !sub.is_file() {
-                return Some(format!("[SUB] 找不到字幕文件: {}", sub.display()));
+                return Some(SubError::NotFound(sub.to_path_buf()));
             }
         }
 
@@ -138,12 +159,12 @@ impl SubtitleState {
     }
 
     /// 加载外部任意路径字幕（如跨目录输入或拖放加载），自动加入轨道列表并激活
-    pub fn load_external_track(&mut self, path: &Path) -> std::result::Result<usize, String> {
+    pub fn load_external_track(&mut self, path: &Path) -> std::result::Result<usize, SubError> {
         if !path.is_file() {
-            return Err(format!("[SUB] 找不到字幕文件: {}", path.display()));
+            return Err(SubError::NotFound(path.to_path_buf()));
         }
         if !is_subtitle_file(path) {
-            return Err("[SUB] 当前仅支持 .srt 字幕文件".to_string());
+            return Err(SubError::UnsupportedExtension);
         }
         let idx = if let Some(pos) = self.tracks.iter().position(|p| p == path) {
             pos
@@ -155,15 +176,15 @@ impl SubtitleState {
     }
 
     /// 切换到指定索引的字幕轨道并解析内容
-    pub fn select_track(&mut self, idx: usize) -> std::result::Result<usize, String> {
+    pub fn select_track(&mut self, idx: usize) -> std::result::Result<usize, SubError> {
         let Some(path) = self.tracks.get(idx).cloned() else {
             return Ok(0);
         };
         let raw = fs::read_to_string(&path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::InvalidData {
-                "[SUB] 字幕非 UTF-8 编码，暂不支持".to_string()
+                SubError::InvalidUtf8
             } else {
-                format!("[SUB] 字幕读取失败: {e}")
+                SubError::ReadFailed(e.to_string())
             }
         })?;
         let cues = parse_srt(&raw);
@@ -206,10 +227,13 @@ impl SubtitleState {
 
     /// 构建供 `S` 键菜单展示的条目列表：(显示名称, 是否当前激活)
     /// 约定：0 = 关闭字幕，1 = 输入/拖入字幕路径，2.. = 已发现字幕轨道
-    pub fn menu_items(&self) -> Vec<(String, bool)> {
+    pub fn menu_items(&self, i18n: I18n) -> Vec<(String, bool)> {
         let mut items = Vec::with_capacity(self.tracks.len() + 2);
-        items.push(("关闭字幕 (Off)".to_string(), !self.enabled || self.active_track.is_none()));
-        items.push(("输入 / 拖入字幕路径...".to_string(), false));
+        items.push((
+            i18n.sub_menu_off_item().to_string(),
+            !self.enabled || self.active_track.is_none(),
+        ));
+        items.push((i18n.sub_menu_input_item().to_string(), false));
         for (i, path) in self.tracks.iter().enumerate() {
             let name = path
                 .file_name()
@@ -593,14 +617,16 @@ mod tests {
         assert!(!st.is_active());
         assert!(st.active_lines(12.5, 40, 2).is_none());
 
-        // 不存在的文件与非 UTF-8 编码均返回可读错误
+        // 不存在的文件与非 UTF-8 编码均返回结构化错误
         let missing = Path::new("/tmp/vtplay_nonexistent_sub_12345.srt");
-        assert!(st.load_external_track(missing).is_err());
+        assert!(matches!(st.load_external_track(missing), Err(SubError::NotFound(_))));
 
         let tmp = std::env::temp_dir().join("vtplay_non_utf8_test.srt");
         let _ = fs::write(&tmp, [0xffu8, 0xfe, 0x31, 0x00]);
         let err = st.load_external_track(&tmp).unwrap_err();
         let _ = fs::remove_file(&tmp);
-        assert!(err.contains("UTF-8"));
+        assert_eq!(err, SubError::InvalidUtf8);
+        assert!(err.format_message(I18n(crate::i18n::Lang::ZhCn)).contains("UTF-8"));
+        assert!(err.format_message(I18n(crate::i18n::Lang::EnUs)).contains("UTF-8"));
     }
 }

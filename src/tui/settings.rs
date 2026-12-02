@@ -1,6 +1,7 @@
 // 持久化用户设置（config.toml / 键位映射 / 自动连播 / 扫描同目录）与收藏夹管理模块
 use crate::config::{HwdecMode, RenderMode};
 use crate::error::Result;
+use crate::i18n::LanguageMode;
 use crate::tui::event::{KeyMap, format_action, parse_action, parse_key_combo};
 use crate::tui::history::HistoryManager;
 use crate::tui::pixel_osd::OsdPosition;
@@ -329,6 +330,8 @@ pub struct AppSettings {
     pub sub_enabled: bool,
     /// 字幕延迟调节默认步进（秒，默认 0.10 即 100ms，可设为 0.05~2.0）
     pub sub_delay_step: f32,
+    /// 界面语言模式（auto / zh-cn / en）
+    pub language: LanguageMode,
     /// 可自定义文字/进度条配色
     pub colors: ColorTheme,
     /// 自定义按键映射（未覆盖项使用默认键位）
@@ -368,6 +371,7 @@ impl Default for AppSettings {
             sub_font_size: 34.0,
             sub_enabled: true,
             sub_delay_step: 0.10,
+            language: LanguageMode::Auto,
             colors: ColorTheme::default(),
             keymap: KeyMap::default(),
             custom_key_overrides: Vec::new(),
@@ -448,6 +452,7 @@ impl AppSettings {
             self.reset_transform_on_next
         ));
         out.push_str(&format!("max_fps = {}\n\n", self.max_fps));
+        out.push_str(&format!("language = \"{}\"\n", self.language.as_str()));
 
         out.push_str("[osd]\n");
         out.push_str(&format!("font = \"{}\"\n", self.osd_font));
@@ -616,6 +621,11 @@ impl AppSettings {
                     "max_fps" => {
                         if let Ok(v) = val.parse::<u32>() {
                             settings.max_fps = if v == 0 { 0 } else { v.clamp(10, 120) };
+                        }
+                    }
+                    "language" => {
+                        if let Some(lm) = LanguageMode::from_str(&unquote_toml(val)) {
+                            settings.language = lm;
                         }
                     }
                     "osd_font_size" => {

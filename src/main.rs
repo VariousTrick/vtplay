@@ -4,6 +4,7 @@ mod audio;
 mod config;
 mod core;
 mod error;
+mod i18n;
 mod logger;
 mod render;
 mod subtitle;
