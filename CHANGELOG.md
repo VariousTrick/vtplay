@@ -4,7 +4,7 @@
 
 ---
 
-## [Unreleased] - 2026-12-03
+## [0.3.12] - 2026-12-03
 
 ### 🔍 画面填充模式切换（`Contain` / `Cover` / `Stretch`）+ 局部放大与平移（Zoom & Pan）
 - **统一 ROI 裁剪缩放管线（`src/render/transform.rs`、`src/render/mod.rs`）**：
