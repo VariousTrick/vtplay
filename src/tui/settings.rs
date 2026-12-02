@@ -29,8 +29,57 @@ pub fn is_media_file(path: &Path) -> bool {
     is_video_file(path)
 }
 
+/// 解析终端拖入 / Bracketed Paste 传入的一个或多个路径，分别提取视频与 `.srt` 外挂字幕路径
+pub fn parse_dropped_paths(raw: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let tokens = tokenize_shell_paths(raw);
+    let mut media_paths = Vec::new();
+    let mut subtitle_paths = Vec::new();
+    for tok in tokens {
+        let p = resolve_dropped_token(&tok);
+        if p.is_dir() {
+            media_paths.extend(scan_dir_videos(&p));
+        } else if p.is_file() {
+            if is_media_file(&p) {
+                media_paths.push(p);
+            } else if crate::subtitle::is_subtitle_file(&p) {
+                subtitle_paths.push(p);
+            }
+        }
+    }
+    (media_paths, subtitle_paths)
+}
+
 /// 解析终端拖入 / Bracketed Paste 传入的一个或多个媒体路径（兼容引号、转义空格、file:// URI 与目录）
 pub fn parse_dropped_media_paths(raw: &str) -> Vec<PathBuf> {
+    parse_dropped_paths(raw).0
+}
+
+/// 解析用户手动输入或粘贴的单个路径（兼容引号、反斜杠转义、`file://` URI 与 `~/` 家目录展开）
+pub fn parse_single_path_input(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tokens = tokenize_shell_paths(trimmed);
+    let tok = tokens.into_iter().next()?;
+    Some(resolve_dropped_token(&tok))
+}
+
+fn resolve_dropped_token(tok: &str) -> PathBuf {
+    let decoded = if let Some(uri_path) = tok.strip_prefix("file://") {
+        percent_decode_utf8(uri_path)
+    } else {
+        tok.to_string()
+    };
+    if let Some(rest) = decoded.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(decoded)
+}
+
+fn tokenize_shell_paths(raw: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
@@ -67,22 +116,7 @@ pub fn parse_dropped_media_paths(raw: &str) -> Vec<PathBuf> {
     if !current.is_empty() {
         tokens.push(current);
     }
-
-    let mut media_paths = Vec::new();
-    for tok in tokens {
-        let decoded = if let Some(uri_path) = tok.strip_prefix("file://") {
-            percent_decode_utf8(uri_path)
-        } else {
-            tok
-        };
-        let p = PathBuf::from(decoded);
-        if p.is_dir() {
-            media_paths.extend(scan_dir_videos(&p));
-        } else if p.is_file() && is_media_file(&p) {
-            media_paths.push(p);
-        }
-    }
-    media_paths
+    tokens
 }
 
 fn percent_decode_utf8(s: &str) -> String {

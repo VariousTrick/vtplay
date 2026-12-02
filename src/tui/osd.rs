@@ -4,7 +4,7 @@
 use crate::config::RenderMode;
 use crate::tui::pixel_osd::{OsdPosition, PixelFontRenderer};
 use crate::tui::settings::ColorTheme;
-use crate::tui::text_width::pad_to_width;
+use crate::tui::text_width::{char_width, pad_to_width, str_width, truncate_to_width};
 use std::fmt::Write as FmtWrite;
 use std::time::{Duration, Instant};
 
@@ -118,6 +118,12 @@ pub struct OsdState {
     /// 精确跳转时间输入缓冲 (Some 表示处于 g 键输入弹窗状态)
     pub goto_input: Option<String>,
 
+    /// 跨目录手动加载字幕路径输入缓冲
+    pub sub_path_input: Option<String>,
+
+    /// 拖入外部字幕时的底部确认提示文本（文件名）
+    pub sub_confirm_prompt: Option<String>,
+
     /// 当前激活的瞬态动作浮层
     pub active_popup: Option<OsdPopup>,
 
@@ -178,6 +184,8 @@ impl Default for OsdState {
             speed: 1.0,
             ab_loop: (None, None),
             goto_input: None,
+            sub_path_input: None,
+            sub_confirm_prompt: None,
             active_popup: None,
             is_visible: false,
             last_rendered_row: 0,
@@ -344,6 +352,8 @@ impl OsdState {
         let active_toast = self.active_popup.as_ref().map(|p| p.kind.clone());
         let is_seek = matches!(active_toast, Some(OsdPopupKind::Seek { .. }));
         let show_bottom = self.goto_input.is_some()
+            || self.sub_path_input.is_some()
+            || self.sub_confirm_prompt.is_some()
             || self.show_bottom_bar
             || self.paused
             || (self.osd_bar && is_seek);
@@ -400,7 +410,21 @@ impl OsdState {
             self.last_rendered_row = term_h;
             let _ = write!(out, "{C_RESET}\x1b[{term_h};1H\x1b[2K");
 
-            if let Some(buf) = &self.goto_input {
+            if let Some(buf) = &self.sub_path_input {
+                let avail = (term_w as usize).saturating_sub(44).max(10);
+                let shown = tail_to_width(buf, avail);
+                let _ = write!(
+                    out,
+                    " {C_CYAN}加载字幕路径{C_RESET} {C_TEXT_MAIN}{shown}_{C_RESET}  {C_TEXT_DIM}[支持拖入/粘贴 | Enter 确认 / Esc 取消]{C_RESET}"
+                );
+            } else if let Some(name) = &self.sub_confirm_prompt {
+                let avail = (term_w as usize).saturating_sub(42).max(10);
+                let shown = truncate_to_width(name, avail);
+                let _ = write!(
+                    out,
+                    " {C_CYAN}检测到外挂字幕:{C_RESET} {C_TEXT_MAIN}{shown}{C_RESET}  {C_YELLOW}[Enter/y 加载 | Esc/n 取消]{C_RESET}"
+                );
+            } else if let Some(buf) = &self.goto_input {
                 let tot = format_duration(self.total_secs);
                 let _ = write!(
                     out,
@@ -942,6 +966,33 @@ impl OsdState {
         }
         out
     }
+}
+
+/// 从末尾保留指定显示列宽（超长时左侧加 `...`，避免长路径输入把底栏顶换行）
+fn tail_to_width(s: &str, max_w: usize) -> String {
+    if str_width(s) <= max_w {
+        return s.to_string();
+    }
+    if max_w <= 3 {
+        return ".".repeat(max_w);
+    }
+    let limit = max_w - 3;
+    let mut rev_chars = Vec::new();
+    let mut w = 0;
+    for ch in s.chars().rev() {
+        let cw = char_width(ch);
+        if w + cw > limit {
+            break;
+        }
+        rev_chars.push(ch);
+        w += cw;
+    }
+    rev_chars.reverse();
+    let mut out = String::from("...");
+    for ch in rev_chars {
+        out.push(ch);
+    }
+    out
 }
 
 /// 绘制三段式高精平滑细圆点轨道（支持 A-B 循环区间绿色高亮）

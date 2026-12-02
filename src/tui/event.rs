@@ -596,13 +596,20 @@ impl KeyMap {
     }
 }
 
+/// 拖放 / Bracketed Paste 解析出的媒体与字幕路径
+#[derive(Debug, Default, Clone)]
+pub struct DroppedItems {
+    pub media_paths: Vec<std::path::PathBuf>,
+    pub subtitle_paths: Vec<std::path::PathBuf>,
+}
+
 /// 非阻塞轮询并排空当前所有待处理按键与文件拖入事件，防止事件积压卡死
 pub fn drain_actions(
     initial_timeout: Duration,
     keymap: &KeyMap,
-) -> Result<(Vec<PlayerAction>, Vec<std::path::PathBuf>)> {
+) -> Result<(Vec<PlayerAction>, DroppedItems)> {
     let mut actions = Vec::new();
-    let mut dropped = Vec::new();
+    let mut dropped = DroppedItems::default();
 
     if !event::poll(initial_timeout)? {
         return Ok((actions, dropped));
@@ -617,7 +624,9 @@ pub fn drain_actions(
                 }
             }
             Event::Paste(text) => {
-                dropped.extend(crate::tui::settings::parse_dropped_media_paths(&text));
+                let (media, subs) = crate::tui::settings::parse_dropped_paths(&text);
+                dropped.media_paths.extend(media);
+                dropped.subtitle_paths.extend(subs);
             }
             _ => {}
         }
@@ -626,18 +635,26 @@ pub fn drain_actions(
     Ok((actions, dropped))
 }
 
-/// 非阻塞排空原始按键事件（用于时间输入弹窗等文本输入状态）
-pub fn drain_raw_keys(initial_timeout: Duration) -> Result<Vec<KeyEvent>> {
+/// 非阻塞排空原始按键与粘贴文本事件（用于时间/字幕路径输入弹窗）
+pub fn drain_raw_inputs(initial_timeout: Duration) -> Result<(Vec<KeyEvent>, Vec<String>)> {
     let mut keys = Vec::new();
+    let mut pastes = Vec::new();
     if !event::poll(initial_timeout)? {
-        return Ok(keys);
+        return Ok((keys, pastes));
     }
     while event::poll(Duration::ZERO)? {
-        if let Event::Key(k) = event::read()? {
-            keys.push(k);
+        match event::read()? {
+            Event::Key(k) => keys.push(k),
+            Event::Paste(text) => pastes.push(text),
+            _ => {}
         }
     }
-    Ok(keys)
+    Ok((keys, pastes))
+}
+
+/// 非阻塞排空原始按键事件（用于列表选择等状态）
+pub fn drain_raw_keys(initial_timeout: Duration) -> Result<Vec<KeyEvent>> {
+    Ok(drain_raw_inputs(initial_timeout)?.0)
 }
 
 /// 解析用户输入的时间字符串，支持秒数（`90` / `90.5`）、`MM:SS`、`HH:MM:SS`

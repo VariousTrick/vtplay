@@ -22,6 +22,14 @@ pub struct SubtitleRenderKey {
     pub bottom_row: u16,
 }
 
+/// 判断路径是否为支持的外部字幕文件（当前支持 `.srt`）
+pub fn is_subtitle_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("srt"))
+        .unwrap_or(false)
+}
+
 /// 播放器级外挂字幕状态机（独立于 OsdState，按视频 PTS 采样）
 #[derive(Debug, Clone)]
 pub struct SubtitleState {
@@ -74,13 +82,13 @@ impl SubtitleState {
         self.text_visible_rows = None;
     }
 
-    /// 为当前视频自动发现同目录匹配字幕，或加载 `--sub` 显式指定的字幕
+    /// 为当前视频自动发现同目录匹配字幕，或加载 `--sub` 显式指定的字幕；失败时返回可读错误提示
     pub fn load_for_video(
         &mut self,
         video_path: &Path,
         explicit_sub: Option<&Path>,
         auto_enable: bool,
-    ) {
+    ) -> Option<String> {
         self.tracks.clear();
         self.active_track = None;
         self.cues.clear();
@@ -90,11 +98,15 @@ impl SubtitleState {
         self.enabled = auto_enable;
         self.invalidate_cache();
 
+        if let Some(sub) = explicit_sub {
+            if !sub.is_file() {
+                return Some(format!("[SUB] 找不到字幕文件: {}", sub.display()));
+            }
+        }
+
         let mut candidates = Vec::new();
         if let Some(sub) = explicit_sub {
-            if sub.is_file() {
-                candidates.push(sub.to_path_buf());
-            }
+            candidates.push(sub.to_path_buf());
         }
         for p in discover_srt_for_video(video_path) {
             if !candidates.contains(&p) {
@@ -117,22 +129,48 @@ impl SubtitleState {
                 if explicit_sub.is_some() {
                     self.enabled = true;
                 }
-                let _ = self.select_track(0);
+                if let Err(err) = self.select_track(0) {
+                    return Some(err);
+                }
             }
         }
+        None
+    }
+
+    /// 加载外部任意路径字幕（如跨目录输入或拖放加载），自动加入轨道列表并激活
+    pub fn load_external_track(&mut self, path: &Path) -> std::result::Result<usize, String> {
+        if !path.is_file() {
+            return Err(format!("[SUB] 找不到字幕文件: {}", path.display()));
+        }
+        if !is_subtitle_file(path) {
+            return Err("[SUB] 当前仅支持 .srt 字幕文件".to_string());
+        }
+        let idx = if let Some(pos) = self.tracks.iter().position(|p| p == path) {
+            pos
+        } else {
+            self.tracks.push(path.to_path_buf());
+            self.tracks.len() - 1
+        };
+        self.select_track(idx)
     }
 
     /// 切换到指定索引的字幕轨道并解析内容
-    pub fn select_track(&mut self, idx: usize) -> std::io::Result<usize> {
+    pub fn select_track(&mut self, idx: usize) -> std::result::Result<usize, String> {
         let Some(path) = self.tracks.get(idx).cloned() else {
             return Ok(0);
         };
-        let raw = fs::read_to_string(&path)?;
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::InvalidData {
+                "[SUB] 字幕非 UTF-8 编码，暂不支持".to_string()
+            } else {
+                format!("[SUB] 字幕读取失败: {e}")
+            }
+        })?;
         let cues = parse_srt(&raw);
         let count = cues.len();
         self.cues = cues;
         self.active_track = Some(idx);
-        self.menu_cursor = idx;
+        self.menu_cursor = idx + 2;
         self.enabled = true;
         self.invalidate_cache();
         Ok(count)
@@ -167,9 +205,11 @@ impl SubtitleState {
     }
 
     /// 构建供 `S` 键菜单展示的条目列表：(显示名称, 是否当前激活)
+    /// 约定：0 = 关闭字幕，1 = 输入/拖入字幕路径，2.. = 已发现字幕轨道
     pub fn menu_items(&self) -> Vec<(String, bool)> {
-        let mut items = Vec::with_capacity(self.tracks.len() + 1);
+        let mut items = Vec::with_capacity(self.tracks.len() + 2);
         items.push(("关闭字幕 (Off)".to_string(), !self.enabled || self.active_track.is_none()));
+        items.push(("输入 / 拖入字幕路径...".to_string(), false));
         for (i, path) in self.tracks.iter().enumerate() {
             let name = path
                 .file_name()
@@ -313,6 +353,9 @@ fn strip_inline_tags(s: &str) -> String {
                     break;
                 }
             }
+            continue;
+        }
+        if ch.is_control() {
             continue;
         }
         out.push(ch);
@@ -523,5 +566,41 @@ mod tests {
             let first = l.chars().next().unwrap();
             assert!(!is_no_line_start_punct(first), "line started with punct: {l}");
         }
+    }
+
+    #[test]
+    fn test_strip_control_characters_in_srt() {
+        let srt = "1\n00:00:01,000 --> 00:00:03,000\n\x1b[31m警告\x07内容\x1b[0m\n";
+        let cues = parse_srt(srt);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "[31m警告内容[0m");
+        assert!(!cues[0].text.chars().any(|c| c.is_control() && c != '\n'));
+    }
+
+    #[test]
+    fn test_subtitle_state_delay_disable_and_error_reporting() {
+        let mut st = SubtitleState::new(true);
+        st.cues = parse_srt("1\n00:00:10,000 --> 00:00:12,000\n台词一\n");
+        assert!(st.is_active());
+        assert_eq!(st.active_lines(10.5, 40, 2), Some(vec!["台词一".to_string()]));
+        // 延迟 +2.0s 时，原来 10s~12s 的台词应在 12s~14s 出现
+        st.delay_secs = 2.0;
+        assert!(st.active_lines(10.5, 40, 2).is_none());
+        assert_eq!(st.active_lines(12.5, 40, 2), Some(vec!["台词一".to_string()]));
+
+        // 停用后立即不可见
+        st.disable_track();
+        assert!(!st.is_active());
+        assert!(st.active_lines(12.5, 40, 2).is_none());
+
+        // 不存在的文件与非 UTF-8 编码均返回可读错误
+        let missing = Path::new("/tmp/vtplay_nonexistent_sub_12345.srt");
+        assert!(st.load_external_track(missing).is_err());
+
+        let tmp = std::env::temp_dir().join("vtplay_non_utf8_test.srt");
+        let _ = fs::write(&tmp, [0xffu8, 0xfe, 0x31, 0x00]);
+        let err = st.load_external_track(&tmp).unwrap_err();
+        let _ = fs::remove_file(&tmp);
+        assert!(err.contains("UTF-8"));
     }
 }

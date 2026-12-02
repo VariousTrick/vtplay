@@ -7,8 +7,8 @@ use crate::render::{Layout, RenderEngine, buffer::RgbFrame};
 use crate::subtitle::{SubtitleRenderKey, SubtitleState};
 use crate::tui::{
     AppSettings, FavoritesManager, HistoryManager, LoopMode, OsdState, PlayerAction, PlaylistEntry,
-    PlaylistState, PlaylistTab, TerminalGuard, drain_actions, drain_raw_keys, parse_time_input,
-    pixel_osd::PixelFontRenderer, text_width::str_width,
+    PlaylistState, PlaylistTab, TerminalGuard, drain_actions, drain_raw_inputs, drain_raw_keys,
+    parse_single_path_input, parse_time_input, pixel_osd::PixelFontRenderer, text_width::str_width,
 };
 use crossterm::terminal;
 use std::io::{BufWriter, Write, stdout};
@@ -27,6 +27,7 @@ pub struct App {
     pixel_font: PixelFontRenderer,
     subtitle_state: SubtitleState,
     subtitle_font: PixelFontRenderer,
+    pending_sub_drop: Option<PathBuf>,
     playlist: PlaylistState,
     settings: AppSettings,
     pending_switch: Option<PlaylistEntry>,
@@ -144,6 +145,7 @@ impl App {
             pixel_font,
             subtitle_state,
             subtitle_font,
+            pending_sub_drop: None,
             playlist: PlaylistState::new(queue, playing_idx),
             settings,
             pending_switch: None,
@@ -321,18 +323,24 @@ impl App {
             return Err(VtplayError::FileNotFound(file_path));
         }
 
+        self.pending_sub_drop = None;
+        self.osd_state.sub_confirm_prompt = None;
+        self.osd_state.sub_path_input = None;
         if !is_network_url {
-            self.subtitle_state.load_for_video(
+            if let Some(err) = self.subtitle_state.load_for_video(
                 &file_path,
                 self.config.sub_file.as_deref(),
                 self.settings.sub_enabled,
-            );
+            ) {
+                self.osd_state.trigger_notice(err);
+            }
         } else if let Some(ref sub) = self.config.sub_file {
-            self.subtitle_state.load_for_video(
-                &file_path,
-                Some(sub.as_path()),
-                true,
-            );
+            if let Some(err) =
+                self.subtitle_state
+                    .load_for_video(&file_path, Some(sub.as_path()), true)
+            {
+                self.osd_state.trigger_notice(err);
+            }
         } else {
             self.subtitle_state.cues.clear();
             self.subtitle_state.tracks.clear();
@@ -1068,8 +1076,10 @@ impl App {
                         if idx == 0 {
                             self.subtitle_state.disable_track();
                             self.osd_state.trigger_notice("[SUB] 字幕: 关闭");
+                        } else if idx == 1 {
+                            self.osd_state.sub_path_input = Some(String::new());
                         } else {
-                            match self.subtitle_state.select_track(idx - 1) {
+                            match self.subtitle_state.select_track(idx - 2) {
                                 Ok(count) => {
                                     let name = self
                                         .subtitle_state
@@ -1082,7 +1092,7 @@ impl App {
                                 }
                                 Err(err) => {
                                     log::warn!("加载外挂字幕失败: {}", err);
-                                    self.osd_state.trigger_notice("[SUB] 字幕文件加载失败");
+                                    self.osd_state.trigger_notice(err);
                                 }
                             }
                         }
@@ -1206,12 +1216,83 @@ impl App {
             return Ok(false);
         }
 
-        let (actions, dropped_paths) =
-            drain_actions(Duration::from_millis(1), &self.settings.keymap)?;
+        if self.pending_sub_drop.is_some() {
+            let keys = drain_raw_keys(Duration::from_millis(1))?;
+            for key in keys {
+                use crossterm::event::KeyCode;
+                match key.code {
+                    KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                        if let Some(path) = self.pending_sub_drop.take() {
+                            self.osd_state.sub_confirm_prompt = None;
+                            self.load_external_subtitle(&path);
+                        }
+                        break;
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                        self.pending_sub_drop = None;
+                        self.osd_state.sub_confirm_prompt = None;
+                        self.needs_paused_redraw = true;
+                        self.osd_state.trigger_notice("[SUB] 已取消加载拖入字幕");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(false);
+        }
 
-        if !dropped_paths.is_empty() {
-            let count = dropped_paths.len();
-            for path in dropped_paths {
+        if self.osd_state.sub_path_input.is_some() {
+            let (keys, pastes) = drain_raw_inputs(Duration::from_millis(1))?;
+            for pasted in pastes {
+                if let Some(buf) = &mut self.osd_state.sub_path_input {
+                    let clean = pasted.trim();
+                    if !clean.is_empty() && buf.len() + clean.len() <= 512 {
+                        buf.push_str(clean);
+                    }
+                }
+            }
+            for key in keys {
+                use crossterm::event::KeyCode;
+                match key.code {
+                    KeyCode::Esc => {
+                        self.osd_state.sub_path_input = None;
+                        self.needs_paused_redraw = true;
+                        break;
+                    }
+                    KeyCode::Enter => {
+                        if let Some(buf) = self.osd_state.sub_path_input.take() {
+                            if let Some(path) = parse_single_path_input(&buf) {
+                                self.load_external_subtitle(&path);
+                            } else {
+                                self.osd_state.trigger_notice("[SUB] 请输入有效的字幕文件路径");
+                            }
+                            self.needs_paused_redraw = true;
+                        }
+                        break;
+                    }
+                    KeyCode::Backspace => {
+                        if let Some(buf) = &mut self.osd_state.sub_path_input {
+                            buf.pop();
+                        }
+                    }
+                    KeyCode::Char(c) if !c.is_control() => {
+                        if let Some(buf) = &mut self.osd_state.sub_path_input {
+                            if buf.len() < 512 {
+                                buf.push(c);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(false);
+        }
+
+        let (actions, dropped) = drain_actions(Duration::from_millis(1), &self.settings.keymap)?;
+
+        if !dropped.media_paths.is_empty() {
+            let count = dropped.media_paths.len();
+            for path in dropped.media_paths {
                 self.playlist.queue.push(PlaylistEntry::from_path_or_url(
                     path.to_string_lossy().to_string(),
                     None,
@@ -1222,6 +1303,15 @@ impl App {
             } else {
                 self.osd_state.trigger_notice("[LIST] 已批量拖入播放队列");
             }
+        }
+        if let Some(sub_path) = dropped.subtitle_paths.into_iter().next() {
+            let name = sub_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| sub_path.display().to_string());
+            self.pending_sub_drop = Some(sub_path);
+            self.osd_state.sub_confirm_prompt = Some(name);
+            self.needs_paused_redraw = true;
         }
 
         for action in actions {
@@ -1470,7 +1560,7 @@ impl App {
                         self.osd_state.show_help = false;
                         self.osd_state.show_lut_menu = false;
                         self.subtitle_state.menu_cursor = if self.subtitle_state.is_active() {
-                            self.subtitle_state.active_track.map_or(0, |i| i + 1)
+                            self.subtitle_state.active_track.map_or(0, |i| i + 2)
                         } else {
                             0
                         };
@@ -1721,6 +1811,24 @@ impl App {
         self.render_subtitles(term_w, term_h, current_pts, writer)?;
 
         Ok(())
+    }
+
+    fn load_external_subtitle(&mut self, path: &std::path::Path) {
+        match self.subtitle_state.load_external_track(path) {
+            Ok(count) => {
+                self.needs_paused_redraw = true;
+                let name = self
+                    .subtitle_state
+                    .active_track_name()
+                    .unwrap_or_else(|| "已加载".to_string());
+                self.osd_state
+                    .trigger_notice(format!("[SUB] {} ({} 条)", name, count));
+            }
+            Err(err) => {
+                log::warn!("加载外挂字幕失败: {}", err);
+                self.osd_state.trigger_notice(err);
+            }
+        }
     }
 
     fn apply_sub_delay_delta(&mut self, delta: f64) {
