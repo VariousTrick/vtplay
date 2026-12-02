@@ -141,7 +141,7 @@ impl App {
                     .map(|(w, _)| w.clamp(4, 64))
                     .unwrap_or(18);
                 let viewport_px = render_cols as u32 * est_col_width;
-                let raw_w = viewport_px.clamp(1280.min(disp_w), disp_w).max(2);
+                let raw_w = viewport_px.clamp(320.min(disp_w), disp_w).max(2);
                 let px_w = (raw_w & !1).max(2);
                 let raw_h = ((px_w as f64) / vid_aspect).round() as u32;
                 let px_h = (raw_h & !1).max(2);

@@ -305,7 +305,7 @@ impl ColorFilter {
         self.rebuild_lut();
     }
 
-    /// 对 RGB24 帧缓冲执行原地定点整数三线性插值映射（零堆内存分配、零色阶断层）
+    /// 对 RGB24 帧缓冲执行原地定点整数四面体插值映射（大帧自动多线程分块，零堆内存分配）
     pub fn apply_in_place(&self, rgb_data: &mut [u8]) {
         if self.active_external.is_none() && self.preset == ColorFilterPreset::Original {
             return;
@@ -315,55 +315,26 @@ impl ColorFilter {
             return;
         }
 
-        let lut = &self.lut;
-        let max_idx = (lut_n - 1) as u32;
-        let stride_r = lut_n * lut_n;
-        let stride_g = lut_n;
+        let pixel_count = rgb_data.len() / 3;
+        let threads = if pixel_count >= 480_000 {
+            std::thread::available_parallelism()
+                .map(|n| n.get().min(6))
+                .unwrap_or(1)
+        } else {
+            1
+        };
 
-        for px in rgb_data.chunks_exact_mut(3) {
-            let r = px[0] as u32;
-            let g = px[1] as u32;
-            let b = px[2] as u32;
-
-            // 将 0..=255 精确映射到 [0..max_idx-1] 格点与 [0..=255] 定点小数权重
-            let sr = r * max_idx;
-            let sg = g * max_idx;
-            let sb = b * max_idx;
-
-            let r0 = (sr / 255).min(max_idx - 1) as usize;
-            let g0 = (sg / 255).min(max_idx - 1) as usize;
-            let b0 = (sb / 255).min(max_idx - 1) as usize;
-
-            let fr = (sr - (r0 as u32) * 255) as i32;
-            let fg = (sg - (g0 as u32) * 255) as i32;
-            let fb = (sb - (b0 as u32) * 255) as i32;
-
-            let base = r0 * stride_r + g0 * stride_g + b0;
-            let c000 = lut[base];
-            let c001 = lut[base + 1];
-            let c010 = lut[base + stride_g];
-            let c011 = lut[base + stride_g + 1];
-            let c100 = lut[base + stride_r];
-            let c101 = lut[base + stride_r + 1];
-            let c110 = lut[base + stride_r + stride_g];
-            let c111 = lut[base + stride_r + stride_g + 1];
-
-            for ch in 0..3 {
-                // B 轴插值
-                let c00 = (c000[ch] as i32) * 255 + ((c001[ch] as i32) - (c000[ch] as i32)) * fb;
-                let c01 = (c010[ch] as i32) * 255 + ((c011[ch] as i32) - (c010[ch] as i32)) * fb;
-                let c10 = (c100[ch] as i32) * 255 + ((c101[ch] as i32) - (c100[ch] as i32)) * fb;
-                let c11 = (c110[ch] as i32) * 255 + ((c111[ch] as i32) - (c110[ch] as i32)) * fb;
-
-                // G 轴插值
-                let c0 = c00 + (((c01 - c00) * fg) / 255);
-                let c1 = c10 + (((c11 - c10) * fg) / 255);
-
-                // R 轴插值并还原到 0..=255
-                let val = (c0 + (((c1 - c0) * fr) / 255) + 127) / 255;
-                px[ch] = val.clamp(0, 255) as u8;
-            }
+        if threads <= 1 {
+            apply_lut_tetrahedral_slice(&self.lut, lut_n, rgb_data);
+            return;
         }
+
+        let chunk_bytes = pixel_count.div_ceil(threads).max(1) * 3;
+        std::thread::scope(|s| {
+            for chunk in rgb_data.chunks_mut(chunk_bytes) {
+                s.spawn(move || apply_lut_tetrahedral_slice(&self.lut, lut_n, chunk));
+            }
+        });
     }
 
     /// 预计算 33x33x33 三维色彩查找表
@@ -805,5 +776,69 @@ DOMAIN_MAX 1.0 1.0 1.0
     fn test_parse_cube_rejects_1d_lut() {
         let cube = "LUT_1D_SIZE 256\n0.0 0.0 0.0\n";
         assert!(parse_cube_lut(cube, "bad").is_err());
+    }
+
+    #[test]
+    fn test_parallel_lut_matches_sequential_exactly() {
+        let filter = ColorFilter::new(ColorFilterPreset::CustomHue);
+        let mut seq: Vec<u8> = (0..1000 * 500 * 3).map(|i| ((i * 73) % 256) as u8).collect();
+        let mut par = seq.clone();
+        super::apply_lut_tetrahedral_slice(&filter.lut, filter.lut_size, &mut seq);
+        filter.apply_in_place(&mut par);
+        assert_eq!(seq, par);
+    }
+}
+
+/// 3D LUT 定点四面体插值（每像素仅读取 4 个角点、做 3 次插值）
+fn apply_lut_tetrahedral_slice(lut: &[[u8; 3]], lut_n: usize, rgb_data: &mut [u8]) {
+    let max_idx = (lut_n - 1) as u32;
+    let stride_r = lut_n * lut_n;
+    let stride_g = lut_n;
+
+    for px in rgb_data.chunks_exact_mut(3) {
+        let r = px[0] as u32;
+        let g = px[1] as u32;
+        let b = px[2] as u32;
+
+        let sr = r * max_idx;
+        let sg = g * max_idx;
+        let sb = b * max_idx;
+
+        let r0 = (sr / 255).min(max_idx - 1) as usize;
+        let g0 = (sg / 255).min(max_idx - 1) as usize;
+        let b0 = (sb / 255).min(max_idx - 1) as usize;
+
+        let fr = (sr - (r0 as u32) * 255) as i32;
+        let fg = (sg - (g0 as u32) * 255) as i32;
+        let fb = (sb - (b0 as u32) * 255) as i32;
+
+        let base = r0 * stride_r + g0 * stride_g + b0;
+        let c000 = lut[base];
+        let c111 = lut[base + stride_r + stride_g + 1];
+
+        let (c_a, c_b, w1, w2, w3) = if fr >= fg {
+            if fg >= fb {
+                (lut[base + stride_r], lut[base + stride_r + stride_g], fr, fg, fb)
+            } else if fr >= fb {
+                (lut[base + stride_r], lut[base + stride_r + 1], fr, fb, fg)
+            } else {
+                (lut[base + 1], lut[base + stride_r + 1], fb, fr, fg)
+            }
+        } else if fb > fg {
+            (lut[base + 1], lut[base + stride_g + 1], fb, fg, fr)
+        } else if fb > fr {
+            (lut[base + stride_g], lut[base + stride_g + 1], fg, fb, fr)
+        } else {
+            (lut[base + stride_g], lut[base + stride_r + stride_g], fg, fr, fb)
+        };
+
+        for ch in 0..3 {
+            let p0 = c000[ch] as i32;
+            let pa = c_a[ch] as i32;
+            let pb = c_b[ch] as i32;
+            let p1 = c111[ch] as i32;
+            let v = p0 * 255 + (pa - p0) * w1 + (pb - pa) * w2 + (p1 - pb) * w3;
+            px[ch] = ((v + 127) / 255).clamp(0, 255) as u8;
+        }
     }
 }
