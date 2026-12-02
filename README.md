@@ -97,7 +97,11 @@ cargo build --release
 ```text
 src/
 ├── main.rs                  # CLI 解析、日志初始化与异常恢复入口
-├── app.rs                   # 主播放循环、帧调度、输入处理与模式切换
+├── app/
+│   ├── mod.rs               # App 初始化、协议探测与播放列表外层生命周期
+│   ├── playback.rs          # 单曲播放主循环、布局同步与音画调度
+│   ├── input.rs             # 弹窗键盘拦截、拖拽导入与快捷键分发
+│   └── render.rs            # Contain 布局计算、OSD/浮层与外挂字幕渲染
 ├── config.rs                # CLI 参数与 RenderMode 定义
 ├── error.rs                 # VtplayError 错误类型
 ├── subtitle.rs              # 外挂 .srt 字幕解析、CJK 避头尾换行与 PTS 同步

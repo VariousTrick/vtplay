@@ -19,4 +19,4 @@
 
 ## 4. 协作流程与验证
 - **讨论与修改严格区分**：用户明确处于讨论阶段（如“先不改”“我们讨论一下”）时，只讨论不改文件；确认方案后再动手。
-- **变更后必须真实运行检查**：代码改动后至少运行 `cargo test` 并确认全部通过；若需要用户在终端用已安装的 `vtplay` 实测，同步提醒或执行 `cargo build --release` 并更新 `/home/arch/.local/bin/vtplay`，避免用旧二进制测试。
+- **变更后必须真实运行检查**：代码改动后至少运行 `cargo test` 并确认全部通过；若需要用户在终端用已安装的 `vtplay` 实测，同步执行 `cargo build --release`（`/home/arch/.local/bin/vtplay` 已软链指向 `target/release/vtplay`，勿用 `ln -f` 覆盖为硬链接），避免用旧二进制测试。
