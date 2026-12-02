@@ -46,7 +46,7 @@
 
 ## 四、 底层健壮性与长期演进（P2，按需推进）
 
-- [ ] **精细看片辅助**：暂停态逐帧前进（Frame Step Forward）、按影片持久化时间点书签（Bookmarks）。（局部放大与平移 Zoom & Pan 已通过 `w` / `:zoom` 完成）
+- [ ] **精细看片辅助**：暂停态逐帧前进（Frame Step Forward）、指定画面区域裁剪（`:crop <w:h:x:y|off>` / `--crop`，用于去硬编码黑边或分屏源只看局部）、按影片持久化时间点书签（Bookmarks）。（局部放大与平移 Zoom & Pan 已通过 `w` / `:zoom` 完成）
 - [ ] **测试补强**：补充针对 Seek 边界、EOF 排空、损坏媒体与无音频设备降级的集成测试。
 - [ ] **高分辨率性能调优**：视实际测试反馈评估 `save_raw_frame` 生命周期优化、Sixel 超大窗口编码优化及 `--no-shm` 调试开关。
 - [ ] **模块边界观察**：随交互逻辑继续增长时，按需评估拆分 `src/tui/playlist.rs` 与 `src/tui/settings.rs`。
