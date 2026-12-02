@@ -21,10 +21,15 @@ impl OsdPosition {
         }
     }
 
-    pub fn display_name(self) -> &'static str {
+    pub fn display_name(self, lang: crate::i18n::Lang) -> &'static str {
+        let zh = lang == crate::i18n::Lang::ZhCn;
         match self {
-            Self::TopLeft => "左上角",
-            Self::TopRight => "右上角",
+            Self::TopLeft => {
+                if zh { "左上角" } else { "Top-Left" }
+            }
+            Self::TopRight => {
+                if zh { "右上角" } else { "Top-Right" }
+            }
         }
     }
 

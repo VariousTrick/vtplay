@@ -62,13 +62,18 @@ impl HwdecMode {
         }
     }
 
-    pub fn display_name(self) -> &'static str {
+    pub fn display_name(self, lang: crate::i18n::Lang) -> &'static str {
+        let zh = lang == crate::i18n::Lang::ZhCn;
         match self {
-            Self::Auto => "Auto (自动探测)",
+            Self::Auto => {
+                if zh { "Auto (自动探测)" } else { "Auto (Detect)" }
+            }
             Self::Vaapi => "VA-API (Intel/AMD)",
             Self::Cuda => "CUDA (NVIDIA)",
             Self::Vulkan => "Vulkan Video",
-            Self::No => "No (纯软解)",
+            Self::No => {
+                if zh { "No (纯软解)" } else { "No (Software)" }
+            }
         }
     }
 

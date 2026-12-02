@@ -11,14 +11,20 @@ mod subtitle;
 mod tui;
 
 use app::App;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use config::Config;
+use i18n::Lang;
 use std::path::PathBuf;
 use std::process;
 use tui::{AppSettings, Launcher, PlaylistEntry, scan_dir_videos};
 
 fn main() {
-    let config = Config::parse();
+    let mut cmd = Config::command();
+    if Lang::from_env() == Lang::EnUs {
+        cmd = cmd.about("Terminal video player powered by FFmpeg (Kitty / Sixel / Unicode)");
+    }
+    let matches = cmd.get_matches();
+    let config = Config::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     // 检查是否开启调试日志
     if config.debug || config.log_file.is_some() {

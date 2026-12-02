@@ -198,12 +198,21 @@ impl LoopMode {
         }
     }
 
-    pub fn display_name(self) -> &'static str {
+    pub fn display_name(self, lang: crate::i18n::Lang) -> &'static str {
+        let zh = lang == crate::i18n::Lang::ZhCn;
         match self {
-            Self::StopAtEnd => "播完停止",
-            Self::Sequential => "顺序连播",
-            Self::LoopPlaylist => "列表循环",
-            Self::LoopSingle => "单曲循环",
+            Self::StopAtEnd => {
+                if zh { "播完停止" } else { "Stop at end" }
+            }
+            Self::Sequential => {
+                if zh { "顺序连播" } else { "Sequential" }
+            }
+            Self::LoopPlaylist => {
+                if zh { "列表循环" } else { "Loop playlist" }
+            }
+            Self::LoopSingle => {
+                if zh { "单曲循环" } else { "Loop single" }
+            }
         }
     }
 

@@ -201,7 +201,7 @@ fn draw_main_menu(f: &mut Frame, selected: usize, settings: &AppSettings, i18n: 
         Line::from(vec![
             Span::styled(i18n.launcher_main_footer_loop(), Style::default().fg(C_MUTED)),
             Span::styled(
-                settings.loop_mode.display_name(),
+                settings.loop_mode.display_name(i18n.0),
                 Style::default().fg(C_GREEN).add_modifier(Modifier::BOLD),
             ),
             Span::styled(i18n.launcher_main_footer_scan(), Style::default().fg(C_MUTED)),
@@ -567,16 +567,16 @@ fn draw_settings(
     let vol_pct = (settings.default_volume * 100.0).round() as u32;
     let labels = i18n.launcher_settings_labels();
     let values = [
-        settings.loop_mode.display_name().to_string(),
+        settings.loop_mode.display_name(i18n.0).to_string(),
         i18n.launcher_on_off(settings.auto_scan_dir).to_string(),
         mode_lbl.to_string(),
-        settings.hwdec.display_name().to_string(),
+        settings.hwdec.display_name(i18n.0).to_string(),
         format!("{} MB", settings.cache_mb),
         format!("{} MB", settings.back_cache_mb),
         format!("{vol_pct}%"),
         format!("{:.2}x", settings.speed_step),
         format!("{:.0} px", settings.osd_font_size),
-        settings.osd_position.display_name().to_string(),
+        settings.osd_position.display_name(i18n.0).to_string(),
         i18n.launcher_on_off(settings.osd_bar).to_string(),
         i18n.launcher_on_off(settings.osd_seek_percent).to_string(),
         settings.language.display_name(i18n.0).to_string(),

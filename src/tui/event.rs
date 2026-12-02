@@ -1,5 +1,6 @@
 // 终端键盘输入与参数化动作映射模块
 use crate::error::Result;
+use crate::i18n::Lang;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use std::time::Duration;
 
@@ -395,63 +396,184 @@ pub fn format_action(action: PlayerAction) -> String {
     }
 }
 
-/// 动作的中文帮助说明（用于动态生成 `?` 帮助浮层）
-pub fn describe_action(action: PlayerAction) -> String {
+/// 动作的双语帮助说明（用于动态生成 `?` 帮助浮层）
+pub fn describe_action(action: PlayerAction, lang: Lang) -> String {
+    let zh = lang == Lang::ZhCn;
     match action {
-        PlayerAction::TogglePause => "暂停 / 恢复播放".to_string(),
-        PlayerAction::Seek(s) if s > 0 => format!("快进 {s} 秒"),
-        PlayerAction::Seek(s) => format!("快退 {} 秒", s.abs()),
+        PlayerAction::TogglePause => {
+            if zh { "暂停 / 恢复播放" } else { "Pause / Resume" }.to_string()
+        }
+        PlayerAction::Seek(s) if s > 0 => {
+            if zh { format!("快进 {s} 秒") } else { format!("Seek forward {s}s") }
+        }
+        PlayerAction::Seek(s) => {
+            if zh {
+                format!("快退 {} 秒", s.abs())
+            } else {
+                format!("Seek backward {}s", s.abs())
+            }
+        }
         PlayerAction::AdjustVolume(v) if v > 0.0 => {
-            format!("音量 +{}%", (v * 100.0).round() as i32)
+            let pct = (v * 100.0).round() as i32;
+            if zh { format!("音量 +{pct}%") } else { format!("Volume +{pct}%") }
         }
         PlayerAction::AdjustVolume(v) => {
-            format!("音量 -{}%", (v.abs() * 100.0).round() as i32)
+            let pct = (v.abs() * 100.0).round() as i32;
+            if zh { format!("音量 -{pct}%") } else { format!("Volume -{pct}%") }
         }
-        PlayerAction::ToggleMute => "静音 / 取消静音".to_string(),
-        PlayerAction::CycleRenderMode => "切换渲染模式".to_string(),
-        PlayerAction::ToggleHwdec => "切换硬件解码 / CPU 软解".to_string(),
-        PlayerAction::CycleColorFilter => "切换 3D LUT 色彩风格".to_string(),
-        PlayerAction::ToggleLutMenu => "打开 / 关闭 LUT 列表菜单".to_string(),
-        PlayerAction::AdjustFilterHue(d) if d > 0 => format!("自定义色相 +{d}°"),
-        PlayerAction::AdjustFilterHue(d) => format!("自定义色相 {d}°"),
-        PlayerAction::Rotate(0) => "重置画面方向为 0°".to_string(),
-        PlayerAction::Rotate(d) if d > 0 => format!("顺时针旋转画面 +{d}°"),
-        PlayerAction::Rotate(d) => format!("逆时针旋转画面 {d}°"),
-        PlayerAction::ToggleFlipH => "水平镜像翻转".to_string(),
-        PlayerAction::ToggleFlipV => "垂直翻转".to_string(),
-        PlayerAction::ToggleOsd => "显示 / 隐藏左上角诊断面板".to_string(),
-        PlayerAction::ToggleBottomBar => "显示 / 隐藏底部进度控制条".to_string(),
-        PlayerAction::ToggleHelp => "打开 / 关闭快捷键帮助".to_string(),
-        PlayerAction::ResetState => "一键重置默认状态".to_string(),
-        PlayerAction::BackOrClose => "分层关闭当前浮层".to_string(),
-        PlayerAction::TogglePlaylist => "开关右侧播放列表".to_string(),
-        PlayerAction::PlaylistUp => "列表光标上移".to_string(),
-        PlayerAction::PlaylistDown => "列表光标下移".to_string(),
-        PlayerAction::PlaylistTabPrev => "列表上一栏 Tab".to_string(),
-        PlayerAction::PlaylistTabNext => "列表下一栏 Tab".to_string(),
-        PlayerAction::PlaylistTabSelect(i) => format!("列表直达第 {} 栏", i + 1),
-        PlayerAction::PlaylistPlaySelected => "播放列表选中视频".to_string(),
-        PlayerAction::PlaylistRemoveSelected => "从列表/收藏移除".to_string(),
-        PlayerAction::ToggleFavorite => "收藏 / 取消收藏".to_string(),
-        PlayerAction::ToggleAutoNext => "开关自动连播".to_string(),
-        PlayerAction::NextTrack => "下一集".to_string(),
-        PlayerAction::PrevTrack => "上一集".to_string(),
-        PlayerAction::AbLoop => "A-B 片段循环 (设A / 设B / 清除)".to_string(),
-        PlayerAction::GotoTime => "输入时间精确跳转 (如 12:34)".to_string(),
-        PlayerAction::AdjustSpeed(d) if d >= 0.0 => format!("播放倍速 +{d:.2}x"),
-        PlayerAction::AdjustSpeed(d) => format!("播放倍速 {d:.2}x"),
-        PlayerAction::SetSpeed(s) => format!("直接设为 {s:.2}x 倍速"),
-        PlayerAction::SpeedUp => "播放加速 (按默认步进)".to_string(),
-        PlayerAction::SpeedDown => "播放减速 (按默认步进)".to_string(),
-        PlayerAction::SpeedReset => "重置 1.0x 倍速".to_string(),
-        PlayerAction::ToggleSubtitles => "显示 / 隐藏外挂字幕".to_string(),
-        PlayerAction::ToggleSubMenu => "打开 / 关闭字幕轨道菜单".to_string(),
-        PlayerAction::SubDelay(d) if d >= 0.0 => format!("字幕延迟 +{d:.2}s"),
-        PlayerAction::SubDelay(d) => format!("字幕提前 {:.2}s", d.abs()),
-        PlayerAction::SubDelayEarlier => "字幕提前 (按默认步进)".to_string(),
-        PlayerAction::SubDelayLater => "字幕延迟 (按默认步进)".to_string(),
-        PlayerAction::Quit => "退出播放器".to_string(),
-        PlayerAction::None => "无动作".to_string(),
+        PlayerAction::ToggleMute => {
+            if zh { "静音 / 取消静音" } else { "Mute / Unmute" }.to_string()
+        }
+        PlayerAction::CycleRenderMode => {
+            if zh { "切换渲染模式" } else { "Cycle render mode" }.to_string()
+        }
+        PlayerAction::ToggleHwdec => {
+            if zh { "切换硬件解码 / CPU 软解" } else { "Toggle H/W or S/W decode" }.to_string()
+        }
+        PlayerAction::CycleColorFilter => {
+            if zh { "切换 3D LUT 色彩风格" } else { "Cycle 3D LUT filter" }.to_string()
+        }
+        PlayerAction::ToggleLutMenu => {
+            if zh { "打开 / 关闭 LUT 列表菜单" } else { "Open / Close LUT menu" }.to_string()
+        }
+        PlayerAction::AdjustFilterHue(d) if d > 0 => {
+            if zh { format!("自定义色相 +{d}°") } else { format!("Custom hue +{d}°") }
+        }
+        PlayerAction::AdjustFilterHue(d) => {
+            if zh { format!("自定义色相 {d}°") } else { format!("Custom hue {d}°") }
+        }
+        PlayerAction::Rotate(0) => {
+            if zh { "重置画面方向为 0°" } else { "Reset rotation to 0°" }.to_string()
+        }
+        PlayerAction::Rotate(d) if d > 0 => {
+            if zh { format!("顺时针旋转画面 +{d}°") } else { format!("Rotate +{d}° CW") }
+        }
+        PlayerAction::Rotate(d) => {
+            if zh { format!("逆时针旋转画面 {d}°") } else { format!("Rotate {d}° CCW") }
+        }
+        PlayerAction::ToggleFlipH => {
+            if zh { "水平镜像翻转" } else { "Flip horizontal" }.to_string()
+        }
+        PlayerAction::ToggleFlipV => {
+            if zh { "垂直翻转" } else { "Flip vertical" }.to_string()
+        }
+        PlayerAction::ToggleOsd => {
+            if zh { "显示 / 隐藏左上角诊断面板" } else { "Toggle stats overlay" }.to_string()
+        }
+        PlayerAction::ToggleBottomBar => {
+            if zh { "显示 / 隐藏底部进度控制条" } else { "Toggle bottom bar" }.to_string()
+        }
+        PlayerAction::ToggleHelp => {
+            if zh { "打开 / 关闭快捷键帮助" } else { "Toggle keybindings help" }.to_string()
+        }
+        PlayerAction::ResetState => {
+            if zh { "一键重置默认状态" } else { "Reset playback state" }.to_string()
+        }
+        PlayerAction::BackOrClose => {
+            if zh { "分层关闭当前浮层" } else { "Close active overlay" }.to_string()
+        }
+        PlayerAction::TogglePlaylist => {
+            if zh { "开关右侧播放列表" } else { "Toggle playlist sidebar" }.to_string()
+        }
+        PlayerAction::PlaylistUp => {
+            if zh { "列表光标上移" } else { "Playlist cursor up" }.to_string()
+        }
+        PlayerAction::PlaylistDown => {
+            if zh { "列表光标下移" } else { "Playlist cursor down" }.to_string()
+        }
+        PlayerAction::PlaylistTabPrev => {
+            if zh { "列表上一栏 Tab" } else { "Playlist previous tab" }.to_string()
+        }
+        PlayerAction::PlaylistTabNext => {
+            if zh { "列表下一栏 Tab" } else { "Playlist next tab" }.to_string()
+        }
+        PlayerAction::PlaylistTabSelect(i) => {
+            if zh {
+                format!("列表直达第 {} 栏", i + 1)
+            } else {
+                format!("Playlist tab {}", i + 1)
+            }
+        }
+        PlayerAction::PlaylistPlaySelected => {
+            if zh { "播放列表选中视频" } else { "Play selected item" }.to_string()
+        }
+        PlayerAction::PlaylistRemoveSelected => {
+            if zh { "从列表/收藏移除" } else { "Remove from list/favs" }.to_string()
+        }
+        PlayerAction::ToggleFavorite => {
+            if zh { "收藏 / 取消收藏" } else { "Toggle favorite" }.to_string()
+        }
+        PlayerAction::ToggleAutoNext => {
+            if zh { "开关自动连播" } else { "Cycle loop mode" }.to_string()
+        }
+        PlayerAction::NextTrack => {
+            if zh { "下一集" } else { "Next track" }.to_string()
+        }
+        PlayerAction::PrevTrack => {
+            if zh { "上一集" } else { "Previous track" }.to_string()
+        }
+        PlayerAction::AbLoop => {
+            if zh {
+                "A-B 片段循环 (设A / 设B / 清除)"
+            } else {
+                "A-B loop (Set A / Set B / Clear)"
+            }
+            .to_string()
+        }
+        PlayerAction::GotoTime => {
+            if zh {
+                "输入时间精确跳转 (如 12:34)"
+            } else {
+                "Go to time (e.g. 12:34)"
+            }
+            .to_string()
+        }
+        PlayerAction::AdjustSpeed(d) if d >= 0.0 => {
+            if zh { format!("播放倍速 +{d:.2}x") } else { format!("Speed +{d:.2}x") }
+        }
+        PlayerAction::AdjustSpeed(d) => {
+            if zh { format!("播放倍速 {d:.2}x") } else { format!("Speed {d:.2}x") }
+        }
+        PlayerAction::SetSpeed(s) => {
+            if zh { format!("直接设为 {s:.2}x 倍速") } else { format!("Set speed {s:.2}x") }
+        }
+        PlayerAction::SpeedUp => {
+            if zh { "播放加速 (按默认步进)" } else { "Speed up (step)" }.to_string()
+        }
+        PlayerAction::SpeedDown => {
+            if zh { "播放减速 (按默认步进)" } else { "Speed down (step)" }.to_string()
+        }
+        PlayerAction::SpeedReset => {
+            if zh { "重置 1.0x 倍速" } else { "Reset speed to 1.0x" }.to_string()
+        }
+        PlayerAction::ToggleSubtitles => {
+            if zh { "显示 / 隐藏外挂字幕" } else { "Toggle subtitles" }.to_string()
+        }
+        PlayerAction::ToggleSubMenu => {
+            if zh { "打开 / 关闭字幕轨道菜单" } else { "Open / Close subtitle menu" }.to_string()
+        }
+        PlayerAction::SubDelay(d) if d >= 0.0 => {
+            if zh { format!("字幕延迟 +{d:.2}s") } else { format!("Subtitle delay +{d:.2}s") }
+        }
+        PlayerAction::SubDelay(d) => {
+            if zh {
+                format!("字幕提前 {:.2}s", d.abs())
+            } else {
+                format!("Subtitle earlier {:.2}s", d.abs())
+            }
+        }
+        PlayerAction::SubDelayEarlier => {
+            if zh { "字幕提前 (按默认步进)" } else { "Subtitle earlier (step)" }.to_string()
+        }
+        PlayerAction::SubDelayLater => {
+            if zh { "字幕延迟 (按默认步进)" } else { "Subtitle delay (step)" }.to_string()
+        }
+        PlayerAction::Quit => {
+            if zh { "退出播放器" } else { "Quit player" }.to_string()
+        }
+        PlayerAction::None => {
+            if zh { "无动作" } else { "None" }.to_string()
+        }
     }
 }
 
@@ -572,7 +694,7 @@ impl KeyMap {
     }
 
     /// 按动作去重聚合生成动态帮助清单（反映当前生效的配置文件）
-    pub fn help_rows(&self) -> Vec<(String, String)> {
+    pub fn help_rows(&self, lang: Lang) -> Vec<(String, String)> {
         let mut rows: Vec<(String, PlayerAction)> = Vec::new();
         for (combo, action) in &self.bindings {
             if *action == PlayerAction::None || *combo == KeyCombo::with_ctrl(KeyCode::Char('c')) {
@@ -591,7 +713,7 @@ impl KeyMap {
             }
         }
         rows.into_iter()
-            .map(|(k, a)| (k, describe_action(a)))
+            .map(|(k, a)| (k, describe_action(a, lang)))
             .collect()
     }
 }

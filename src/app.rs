@@ -826,7 +826,7 @@ impl App {
         out_writer: &mut W,
     ) -> Result<()> {
         if self.osd_state.show_help {
-            let help_rows = self.settings.keymap.help_rows();
+            let help_rows = self.settings.keymap.help_rows(self.lang);
             let help_str =
                 OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows, self.lang);
             out_writer.write_all(help_str.as_bytes())?;
