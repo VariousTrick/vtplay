@@ -416,6 +416,11 @@ impl AppSettings {
         Ok(())
     }
 
+    /// 生成默认配置模板（供 `--dump-config` 使用）
+    pub fn dump_default_toml() -> String {
+        Self::default().to_toml()
+    }
+
     pub fn to_toml(&self) -> String {
         let mode_str = match self.default_render_mode {
             RenderMode::Auto => "auto",
@@ -427,8 +432,9 @@ impl AppSettings {
             RenderMode::Ascii => "ascii",
         };
         let mut out = String::new();
-        out.push_str("# vtplay 配置文件 (~/.config/vtplay/config.toml)\n");
-        out.push_str("# 修改后重启播放器即可生效；未列出的快捷键均保留内置默认值。\n\n");
+        out.push_str("# vtplay config (~/.config/vtplay/config.toml)\n");
+        out.push_str("# See KEYBINDINGS.md for full option and keybinding reference.\n\n");
+
         out.push_str("[general]\n");
         out.push_str(&format!("loop_mode = \"{}\"\n", self.loop_mode.as_str()));
         out.push_str(&format!("auto_next = {}\n", self.auto_next));
@@ -452,8 +458,8 @@ impl AppSettings {
             "reset_transform_on_next = {}\n",
             self.reset_transform_on_next
         ));
-        out.push_str(&format!("max_fps = {}\n\n", self.max_fps));
-        out.push_str(&format!("language = \"{}\"\n", self.language.as_str()));
+        out.push_str(&format!("max_fps = {}\n", self.max_fps));
+        out.push_str(&format!("language = \"{}\"\n\n", self.language.as_str()));
 
         out.push_str("[osd]\n");
         out.push_str(&format!("font = \"{}\"\n", self.osd_font));
@@ -479,17 +485,7 @@ impl AppSettings {
         out.push_str(&format!("text = \"{}\"\n\n", self.colors.text));
 
         out.push_str("[keys]\n");
-        out.push_str("# 按键自定义示例（支持参数化指令，如 \"seek +3\" / \"seek -10\" / \"volume +0.05\"）：\n");
-        out.push_str("# \"right\" = \"seek +5\"\n");
-        out.push_str("# \"left\" = \"seek -5\"\n");
-        out.push_str("# \"up\" = \"seek +60\"\n");
-        out.push_str("# \"down\" = \"seek -60\"\n");
-        out.push_str("# \"l\" = \"ab-loop\"\n");
-        out.push_str("# \"R\" = \"reset\"\n");
-        out.push_str("# \"?\" = \"help\"\n");
-
         if self.custom_key_overrides.is_empty() {
-            // 首次生成时把核心默认绑定以注释形式列出，方便用户直接对照修改
             for (combo, action) in &self.keymap.bindings {
                 let k = combo.format_name();
                 let a = format_action(*action);

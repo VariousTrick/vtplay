@@ -465,7 +465,7 @@ impl I18n {
         self.tr("launcher.settings_keys")
     }
 
-    pub fn launcher_settings_labels(self) -> [&'static str; 14] {
+    pub fn launcher_settings_labels(self) -> [&'static str; 20] {
         [
             self.tr("launcher.set_loop"),
             self.tr("launcher.set_scan"),
@@ -474,7 +474,13 @@ impl I18n {
             self.tr("launcher.set_cache"),
             self.tr("launcher.set_back_cache"),
             self.tr("launcher.set_volume"),
-            self.tr("launcher.set_speed_step"),
+            self.tr("launcher.set_rotation"),
+            self.tr("launcher.set_flip_h"),
+            self.tr("launcher.set_flip_v"),
+            self.tr("launcher.set_reset_transform"),
+            self.tr("launcher.set_max_fps"),
+            self.tr("launcher.set_sub_enabled"),
+            self.tr("launcher.set_sub_font_size"),
             self.tr("launcher.set_osd_font_size"),
             self.tr("launcher.set_osd_pos"),
             self.tr("launcher.set_osd_bar"),

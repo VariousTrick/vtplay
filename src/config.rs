@@ -176,6 +176,10 @@ pub struct Config {
     /// 自定义日志文件输出路径
     #[arg(long = "log", value_name = "LOG_FILE")]
     pub log_file: Option<PathBuf>,
+
+    /// 打印默认配置模板（config.toml）并退出
+    #[arg(long = "dump-config", default_value_t = false)]
+    pub dump_config: bool,
 }
 
 impl Config {

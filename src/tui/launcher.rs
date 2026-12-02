@@ -64,9 +64,16 @@ pub(crate) enum LauncherScreen {
         scroll: usize,
     },
     Settings {
+        tab: SettingsTab,
         selected: usize,
         saved_notice: bool,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    Player,
+    Keys,
 }
 
 #[derive(Debug, Clone)]
@@ -445,132 +452,66 @@ impl Launcher {
                 }
             }
             LauncherScreen::Settings {
+                tab,
                 selected,
                 saved_notice,
             } => {
                 *saved_notice = false;
+                let total_rows = match *tab {
+                    SettingsTab::Player => 20,
+                    SettingsTab::Keys => {
+                        3 + self
+                            .settings
+                            .keymap
+                            .help_rows(self.settings.language.resolve())
+                            .len()
+                    }
+                };
                 match key.code {
                     KeyCode::Esc | KeyCode::Char('q') => {
                         self.screen = LauncherScreen::MainMenu { selected: 3 };
                     }
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 13 } else { *selected - 1 };
+                    KeyCode::Tab => {
+                        *tab = match *tab {
+                            SettingsTab::Player => SettingsTab::Keys,
+                            SettingsTab::Keys => SettingsTab::Player,
+                        };
+                        *selected = 0;
                     }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 14;
+                    KeyCode::Char('1') => {
+                        *tab = SettingsTab::Player;
+                        *selected = 0;
                     }
-                    KeyCode::Left => {
-                        if *selected == 3 {
-                            self.settings.hwdec = self.settings.hwdec.cycle(false);
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 4 {
-                            self.settings.cache_mb =
-                                self.settings.cache_mb.saturating_sub(16).clamp(16, 2048);
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 5 {
-                            self.settings.back_cache_mb =
-                                self.settings.back_cache_mb.saturating_sub(8).clamp(8, 512);
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 6 {
-                            self.settings.default_volume =
-                                (self.settings.default_volume - 0.05).clamp(0.1, 2.0);
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 7 {
-                            self.settings.speed_step =
-                                ((self.settings.speed_step - 0.05) * 100.0).round() / 100.0;
-                            self.settings.speed_step = self.settings.speed_step.clamp(0.05, 1.0);
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 8 {
-                            self.settings.osd_font_size =
-                                (self.settings.osd_font_size - 2.0).clamp(14.0, 64.0);
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 9 {
-                            self.settings.osd_position = self.settings.osd_position.toggle();
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 10 {
-                            self.settings.osd_bar = !self.settings.osd_bar;
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 11 {
-                            self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 12 {
-                            self.settings.language = self.settings.language.cycle(false);
-                            let _ = self.settings.save();
-                            *saved_notice = true;
-                        } else if *selected == 2 {
-                            self.settings.default_render_mode =
-                                cycle_render_mode_setting(self.settings.default_render_mode, false);
+                    KeyCode::Char('2') => {
+                        *tab = SettingsTab::Keys;
+                        *selected = 0;
+                    }
+                    KeyCode::Up | KeyCode::Char('k') if total_rows > 0 => {
+                        *selected = if *selected == 0 {
+                            total_rows - 1
+                        } else {
+                            *selected - 1
+                        };
+                    }
+                    KeyCode::Down | KeyCode::Char('j') if total_rows > 0 => {
+                        *selected = (*selected + 1) % total_rows;
+                    }
+                    KeyCode::Left | KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') => {
+                        let forward = key.code != KeyCode::Left;
+                        let cur_tab = *tab;
+                        let cur_sel = *selected;
+                        let changed = match cur_tab {
+                            SettingsTab::Player => {
+                                Self::adjust_player_setting(&mut self.settings, cur_sel, forward)
+                            }
+                            SettingsTab::Keys => {
+                                Self::adjust_key_setting(&mut self.settings, cur_sel, forward)
+                            }
+                        };
+                        if changed {
                             let _ = self.settings.save();
                             *saved_notice = true;
                         }
-                    }
-                    KeyCode::Right | KeyCode::Enter | KeyCode::Char(' ') => {
-                        match *selected {
-                            0 => {
-                                self.settings.loop_mode = self.settings.loop_mode.next();
-                                self.settings.auto_next = self.settings.loop_mode
-                                    != crate::tui::settings::LoopMode::StopAtEnd;
-                            }
-                            1 => {
-                                self.settings.auto_scan_dir = !self.settings.auto_scan_dir;
-                            }
-                            2 => {
-                                self.settings.default_render_mode = cycle_render_mode_setting(
-                                    self.settings.default_render_mode,
-                                    true,
-                                );
-                            }
-                            3 => {
-                                self.settings.hwdec = self.settings.hwdec.cycle(true);
-                            }
-                            4 => {
-                                self.settings.cache_mb =
-                                    (self.settings.cache_mb + 16).clamp(16, 2048);
-                            }
-                            5 => {
-                                self.settings.back_cache_mb =
-                                    (self.settings.back_cache_mb + 8).clamp(8, 512);
-                            }
-                            6 => {
-                                self.settings.default_volume =
-                                    (self.settings.default_volume + 0.05).clamp(0.1, 2.0);
-                            }
-                            7 => {
-                                self.settings.speed_step =
-                                    ((self.settings.speed_step + 0.05) * 100.0).round() / 100.0;
-                                self.settings.speed_step =
-                                    self.settings.speed_step.clamp(0.05, 1.0);
-                            }
-                            8 => {
-                                self.settings.osd_font_size =
-                                    (self.settings.osd_font_size + 2.0).clamp(14.0, 64.0);
-                            }
-                            9 => {
-                                self.settings.osd_position = self.settings.osd_position.toggle();
-                            }
-                            10 => {
-                                self.settings.osd_bar = !self.settings.osd_bar;
-                            }
-                            11 => {
-                                self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
-                            }
-                            12 => {
-                                self.settings.language = self.settings.language.cycle(true);
-                            }
-                            13 => {}
-                            _ => {}
-                        }
-                        let _ = self.settings.save();
-                        *saved_notice = true;
                     }
                     _ => {}
                 }
@@ -608,6 +549,7 @@ impl Launcher {
             }
             3 => {
                 self.screen = LauncherScreen::Settings {
+                    tab: SettingsTab::Player,
                     selected: 0,
                     saved_notice: false,
                 };
@@ -616,6 +558,109 @@ impl Launcher {
             _ => {}
         }
         Ok(KeyOutcome::Continue)
+    }
+
+    fn adjust_player_setting(settings: &mut AppSettings, idx: usize, forward: bool) -> bool {
+        match idx {
+            0 => {
+                if forward {
+                    settings.loop_mode = settings.loop_mode.next();
+                } else {
+                    settings.loop_mode = settings.loop_mode.next().next().next();
+                }
+                settings.auto_next =
+                    settings.loop_mode != crate::tui::settings::LoopMode::StopAtEnd;
+            }
+            1 => settings.auto_scan_dir = !settings.auto_scan_dir,
+            2 => {
+                settings.default_render_mode =
+                    cycle_render_mode_setting(settings.default_render_mode, forward);
+            }
+            3 => settings.hwdec = settings.hwdec.cycle(forward),
+            4 => {
+                settings.cache_mb = if forward {
+                    (settings.cache_mb + 16).clamp(16, 2048)
+                } else {
+                    settings.cache_mb.saturating_sub(16).clamp(16, 2048)
+                };
+            }
+            5 => {
+                settings.back_cache_mb = if forward {
+                    (settings.back_cache_mb + 8).clamp(8, 512)
+                } else {
+                    settings.back_cache_mb.saturating_sub(8).clamp(8, 512)
+                };
+            }
+            6 => {
+                let delta = if forward { 0.05 } else { -0.05 };
+                settings.default_volume = (settings.default_volume + delta).clamp(0.1, 2.0);
+            }
+            7 => {
+                let order = [0u16, 90, 180, 270];
+                let pos = order
+                    .iter()
+                    .position(|&r| r == settings.default_rotation)
+                    .unwrap_or(0);
+                settings.default_rotation = if forward {
+                    order[(pos + 1) % 4]
+                } else {
+                    order[(pos + 3) % 4]
+                };
+            }
+            8 => settings.default_flip_h = !settings.default_flip_h,
+            9 => settings.default_flip_v = !settings.default_flip_v,
+            10 => settings.reset_transform_on_next = !settings.reset_transform_on_next,
+            11 => {
+                let cur = settings.max_fps;
+                settings.max_fps = if forward {
+                    if cur == 0 { 10 } else { (cur + 5).min(120) }
+                } else if cur <= 10 {
+                    0
+                } else {
+                    cur - 5
+                };
+            }
+            12 => settings.sub_enabled = !settings.sub_enabled,
+            13 => {
+                let delta = if forward { 2.0 } else { -2.0 };
+                settings.sub_font_size = (settings.sub_font_size + delta).clamp(16.0, 72.0);
+            }
+            14 => {
+                let delta = if forward { 2.0 } else { -2.0 };
+                settings.osd_font_size = (settings.osd_font_size + delta).clamp(14.0, 64.0);
+            }
+            15 => settings.osd_position = settings.osd_position.toggle(),
+            16 => settings.osd_bar = !settings.osd_bar,
+            17 => settings.osd_seek_percent = !settings.osd_seek_percent,
+            18 => settings.language = settings.language.cycle(forward),
+            19 if forward => {}
+            _ => return false,
+        }
+        true
+    }
+
+    fn adjust_key_setting(settings: &mut AppSettings, idx: usize, forward: bool) -> bool {
+        match idx {
+            0 => {
+                let delta = if forward { 0.05 } else { -0.05 };
+                let next = ((settings.speed_step + delta) * 100.0).round() / 100.0;
+                settings.speed_step = next.clamp(0.05, 1.0);
+                true
+            }
+            1 => {
+                let delta = if forward { 0.05 } else { -0.05 };
+                let next = ((settings.sub_delay_step + delta) * 100.0).round() / 100.0;
+                settings.sub_delay_step = next.clamp(0.05, 2.0);
+                true
+            }
+            2 if forward => {
+                settings.custom_key_overrides.clear();
+                settings.keymap = crate::tui::event::KeyMap::default();
+                settings.config_warnings.clear();
+                true
+            }
+            _ => false,
+        }
     }
 
     fn read_directory(dir: &Path, lang: crate::i18n::Lang) -> Vec<DirEntryItem> {

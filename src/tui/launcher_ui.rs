@@ -2,7 +2,7 @@
 use crate::config::RenderMode;
 use crate::i18n::I18n;
 use crate::tui::history::HistoryItem;
-use crate::tui::launcher::{DirEntryItem, LauncherScreen};
+use crate::tui::launcher::{DirEntryItem, LauncherScreen, SettingsTab};
 use crate::tui::settings::AppSettings;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -51,10 +51,11 @@ pub(crate) fn draw_launcher_ui(
             draw_history(f, items, *selected, i18n);
         }
         LauncherScreen::Settings {
+            tab,
             selected,
             saved_notice,
         } => {
-            draw_settings(f, *selected, *saved_notice, settings, i18n);
+            draw_settings(f, *tab, *selected, *saved_notice, settings, i18n);
         }
     }
 
@@ -524,15 +525,17 @@ fn draw_history(f: &mut Frame, items: &[HistoryItem], selected: usize, i18n: I18
 
 fn draw_settings(
     f: &mut Frame,
+    tab: SettingsTab,
     selected: usize,
     saved_notice: bool,
     settings: &AppSettings,
     i18n: I18n,
 ) {
-    let area = centered_rect(f.area(), 84, 22);
+    let area = centered_rect(f.area(), 86, 24);
     let chunks = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(16),
+        Constraint::Length(1),
+        Constraint::Min(12),
         Constraint::Length(2),
     ])
     .split(area);
@@ -551,6 +554,63 @@ fn draw_settings(
         chunks[0],
     );
 
+    let (p_style, k_style) = match tab {
+        SettingsTab::Player => (
+            Style::default()
+                .fg(Color::Black)
+                .bg(C_CYAN)
+                .add_modifier(Modifier::BOLD),
+            Style::default().fg(C_MUTED),
+        ),
+        SettingsTab::Keys => (
+            Style::default().fg(C_MUTED),
+            Style::default()
+                .fg(Color::Black)
+                .bg(C_CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(format!(" [1] {} ", i18n.tr("launcher.settings_tab_player")), p_style),
+            Span::raw("  "),
+            Span::styled(format!(" [2] {} ", i18n.tr("launcher.settings_tab_keys")), k_style),
+        ])),
+        chunks[1],
+    );
+
+    match tab {
+        SettingsTab::Player => draw_player_settings_table(f, chunks[2], selected, settings, i18n),
+        SettingsTab::Keys => draw_key_settings_table(f, chunks[2], selected, settings, i18n),
+    }
+
+    let notice = if let Some(w) = settings.config_warnings.first() {
+        Line::from(Span::styled(
+            format!("! {w}"),
+            Style::default().fg(C_YELLOW),
+        ))
+    } else if saved_notice {
+        Line::from(Span::styled(
+            i18n.launcher_settings_saved(),
+            Style::default().fg(C_GREEN),
+        ))
+    } else {
+        Line::from("")
+    };
+    let help = Line::from(Span::styled(
+        i18n.launcher_settings_keys(),
+        Style::default().fg(C_MUTED),
+    ));
+    f.render_widget(Paragraph::new(vec![notice, help]), chunks[3]);
+}
+
+fn draw_player_settings_table(
+    f: &mut Frame,
+    area: Rect,
+    selected: usize,
+    settings: &AppSettings,
+    i18n: I18n,
+) {
     let mode_lbl = match settings.default_render_mode {
         RenderMode::Auto => i18n.tr("launcher.mode_auto"),
         RenderMode::Kitty => i18n.tr("launcher.mode_kitty"),
@@ -561,6 +621,11 @@ fn draw_settings(
         RenderMode::Ascii => i18n.tr("launcher.mode_ascii"),
     };
     let vol_pct = (settings.default_volume * 100.0).round() as u32;
+    let max_fps_val = if settings.max_fps == 0 {
+        i18n.tr("launcher.max_fps_unlimited").to_string()
+    } else {
+        format!("{} fps", settings.max_fps)
+    };
     let labels = i18n.launcher_settings_labels();
     let values = [
         settings.loop_mode.display_name(i18n.0).to_string(),
@@ -570,7 +635,14 @@ fn draw_settings(
         format!("{} MB", settings.cache_mb),
         format!("{} MB", settings.back_cache_mb),
         format!("{vol_pct}%"),
-        format!("{:.2}x", settings.speed_step),
+        format!("{}°", settings.default_rotation),
+        i18n.launcher_on_off(settings.default_flip_h).to_string(),
+        i18n.launcher_on_off(settings.default_flip_v).to_string(),
+        i18n.launcher_on_off(settings.reset_transform_on_next)
+            .to_string(),
+        max_fps_val,
+        i18n.launcher_on_off(settings.sub_enabled).to_string(),
+        format!("{:.0} px", settings.sub_font_size),
         format!("{:.0} px", settings.osd_font_size),
         settings.osd_position.display_name(i18n.0).to_string(),
         i18n.launcher_on_off(settings.osd_bar).to_string(),
@@ -596,7 +668,7 @@ fn draw_settings(
         })
         .collect();
 
-    let table = Table::new(rows, [Constraint::Length(28), Constraint::Min(18)])
+    let table = Table::new(rows, [Constraint::Length(30), Constraint::Min(18)])
         .block(rounded_block(i18n.launcher_settings_title()))
         .row_highlight_style(
             Style::default()
@@ -606,25 +678,69 @@ fn draw_settings(
         );
 
     let mut state = TableState::default();
-    state.select(Some(selected.min(labels.len() - 1)));
-    f.render_stateful_widget(table, chunks[1], &mut state);
+    state.select(Some(selected.min(labels.len().saturating_sub(1))));
+    f.render_stateful_widget(table, area, &mut state);
+}
 
-    let notice = if let Some(w) = settings.config_warnings.first() {
-        Line::from(Span::styled(
-            format!("! {w}"),
-            Style::default().fg(C_YELLOW),
-        ))
-    } else if saved_notice {
-        Line::from(Span::styled(
-            i18n.launcher_settings_saved(),
-            Style::default().fg(C_GREEN),
-        ))
-    } else {
-        Line::from("")
-    };
-    let help = Line::from(Span::styled(
-        i18n.launcher_settings_keys(),
-        Style::default().fg(C_MUTED),
-    ));
-    f.render_widget(Paragraph::new(vec![notice, help]), chunks[2]);
+fn draw_key_settings_table(
+    f: &mut Frame,
+    area: Rect,
+    selected: usize,
+    settings: &AppSettings,
+    i18n: I18n,
+) {
+    let mut pairs: Vec<(String, String, bool)> = vec![
+        (
+            i18n.tr("launcher.set_speed_step").to_string(),
+            format!("{:.2}x", settings.speed_step),
+            true,
+        ),
+        (
+            i18n.tr("launcher.set_sub_delay_step").to_string(),
+            format!("{:.0} ms", settings.sub_delay_step * 1000.0),
+            true,
+        ),
+        (
+            i18n.tr("launcher.set_reset_keys").to_string(),
+            i18n.tr("launcher.set_reset_keys_hint").to_string(),
+            true,
+        ),
+    ];
+
+    for (key_lbl, desc) in settings.keymap.help_rows(i18n.0) {
+        pairs.push((key_lbl, desc, false));
+    }
+
+    let total = pairs.len();
+    let rows: Vec<Row> = pairs
+        .into_iter()
+        .enumerate()
+        .map(|(i, (left, right, editable))| {
+            let prefix = if i == selected { "▸ " } else { "  " };
+            let right_color = if i == selected {
+                C_YELLOW
+            } else if editable {
+                C_GREEN
+            } else {
+                C_CYAN
+            };
+            Row::new(vec![
+                Cell::from(format!("{prefix}{left}")),
+                Cell::from(right).style(Style::default().fg(right_color)),
+            ])
+        })
+        .collect();
+
+    let table = Table::new(rows, [Constraint::Length(30), Constraint::Min(18)])
+        .block(rounded_block(i18n.tr("launcher.settings_keys_title")))
+        .row_highlight_style(
+            Style::default()
+                .bg(C_SEL_BG)
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        );
+
+    let mut state = TableState::default();
+    state.select(Some(selected.min(total.saturating_sub(1))));
+    f.render_stateful_widget(table, area, &mut state);
 }

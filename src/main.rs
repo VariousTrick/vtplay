@@ -25,6 +25,11 @@ fn main() {
     let matches = cmd.get_matches();
     let config = Config::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
+    if config.dump_config {
+        print!("{}", AppSettings::dump_default_toml());
+        return;
+    }
+
     // 检查是否开启调试日志
     if config.debug || config.log_file.is_some() {
         let log_path = config
