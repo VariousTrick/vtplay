@@ -90,6 +90,10 @@ impl LayoutState {
             return Ok(false);
         }
 
+        if cur_term_w != self.term_w || cur_term_h != self.term_h {
+            app.refresh_cell_px_from_ioctl();
+        }
+
         if geometry_changed {
             write!(
                 out_writer,
@@ -235,6 +239,12 @@ impl App {
             };
 
             if frame_gen < self.current_seek_gen {
+                continue;
+            }
+            if layout_state.target_w > 0
+                && layout_state.target_h > 0
+                && (frame.width != layout_state.target_w || frame.height != layout_state.target_h)
+            {
                 continue;
             }
 

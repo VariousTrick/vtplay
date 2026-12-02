@@ -43,6 +43,7 @@ pub struct App {
     default_transform: crate::render::transform::VideoTransform,
     auto_mode: bool,
     session_loop_mode: LoopMode,
+    cached_cell_px: Option<(u32, u32)>,
 }
 
 impl App {
@@ -188,6 +189,7 @@ impl App {
             default_transform,
             auto_mode,
             session_loop_mode,
+            cached_cell_px: None,
         }
     }
 
@@ -216,6 +218,7 @@ impl App {
         // 激活终端接管保护（整个多集播放会话期间仅接管一次，切换视频不闪屏）
         let _guard = TerminalGuard::new()?;
         let mut out_writer = BufWriter::with_capacity(8 * 1024 * 1024, stdout());
+        self.init_cell_px_cache(&mut out_writer);
         self.probe_render_protocol(&mut out_writer);
 
         let mut last_result = (0.0, 0.0);

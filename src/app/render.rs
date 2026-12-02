@@ -8,6 +8,7 @@ use crate::subtitle::SubtitleRenderKey;
 use crate::tui::{OsdState, text_width::str_width};
 use crossterm::terminal;
 use std::io::Write;
+use std::time::{Duration, Instant};
 
 pub(super) const KITTY_SUBTITLE_ID: u32 = 9003;
 
@@ -95,10 +96,11 @@ impl App {
         let max_cols = term_w as f64;
         let max_rows = video_term_h as f64;
 
-        // 动态推导终端单元格的真实物理高宽比（cell_h / cell_w）
-        // 在 Kitty/Ghostty 等现代终端中，若 window_size 可用则精确推导真实物理点阵比例；
-        // 若不可用，默认取标准现代等宽字体的 1.8（绝非死板粗糙的 2.0）
-        let font_aspect = terminal_cell_aspect().unwrap_or(1.8);
+        // 优先使用启动期/缩放时缓存的真实单元格像素尺寸推导高宽比；若不可用，回退 1.8
+        let font_aspect = self
+            .cached_cell_px
+            .map(|(cw, ch)| (ch as f64 / cw.max(1) as f64).clamp(0.5, 6.0))
+            .unwrap_or(1.8);
 
         // 视口物理几何纵横比
         let term_aspect = max_cols / (max_rows * font_aspect);
@@ -134,7 +136,10 @@ impl App {
                 // 对齐 MPV：在 Kitty 协议模式下，终端具备 GPU 级别的双三次滤波硬件缩放。
                 // 现代高清屏（1080p HiDPI / 2K / 4K）单字符物理宽度通常为 18~24 像素，
                 // 保留足够超采样细节以维持清晰度。
-                let est_col_width = terminal_cell_width_px(12, 48).unwrap_or(18);
+                let est_col_width = self
+                    .cached_cell_px
+                    .map(|(w, _)| w.clamp(4, 64))
+                    .unwrap_or(18);
                 let viewport_px = render_cols as u32 * est_col_width;
                 let raw_w = viewport_px.clamp(1280.min(disp_w), disp_w).max(2);
                 let px_w = (raw_w & !1).max(2);
@@ -143,10 +148,23 @@ impl App {
                 (px_w, px_h)
             }
             RenderMode::Sixel => {
-                let est_col_width = terminal_cell_width_px(8, 24).unwrap_or(10);
-                let viewport_px = render_cols as u32 * est_col_width;
-                let px_w = (viewport_px.clamp(640.min(disp_w), 1280.min(disp_w)) & !1).max(2);
-                let px_h = (((px_w as f64 / vid_aspect).round() as u32) & !1).max(6);
+                // Sixel 按 1:1 物理像素绘制，必须严格落在 render_cols * cell_w 与 render_rows * cell_h 框内，
+                // 避免偏离居中框或超出底部行触发终端滚屏刷花 OSD
+                let (cell_w, cell_h) = self.cached_cell_px.unwrap_or((10, 18));
+                let box_w = (render_cols as u32 * cell_w).max(2);
+                let box_h = (render_rows as u32 * cell_h).max(6);
+                let (raw_w, raw_h) = if (box_w as f64 / box_h as f64) >= vid_aspect {
+                    let h = box_h;
+                    let w = ((h as f64) * vid_aspect).round() as u32;
+                    (w, h)
+                } else {
+                    let w = box_w;
+                    let h = ((w as f64) / vid_aspect).round() as u32;
+                    (w, h)
+                };
+                let px_w = (raw_w.min(box_w) & !1).max(2);
+                // 向下对齐到 Sixel 6px band 边界，确保绝不越过 render_rows 底部
+                let px_h = ((raw_h.min(box_h) / 6) * 6).max(6);
                 (px_w, px_h)
             }
             RenderMode::Sextant => {
@@ -196,13 +214,8 @@ impl App {
         self.osd_state.dropped_frames = self.clock.dropped_frames();
         self.osd_state.decode_label = pipeline.decode_label();
         self.osd_state.mode = self.render_engine.current_mode();
-        if let Ok(ws) = terminal::window_size() {
-            if ws.columns > 0 && ws.rows > 0 && ws.width > 0 && ws.height > 0 {
-                self.osd_state.cell_px = (
-                    (ws.width / ws.columns).clamp(6, 48),
-                    (ws.height / ws.rows).clamp(12, 96),
-                );
-            }
+        if let Some((cw, ch)) = self.cached_cell_px {
+            self.osd_state.cell_px = (cw as u16, ch as u16);
         }
 
         if let Some(content) =
@@ -326,28 +339,80 @@ impl App {
         }
         Ok(())
     }
+    pub(super) fn init_cell_px_cache<W: Write>(&mut self, writer: &mut W) {
+        if let Some(px) = window_size_cell_px() {
+            self.cached_cell_px = Some(px);
+            return;
+        }
+        // 仅当 ioctl window_size() 未返回像素尺寸时（如部分 Foot/Wayland 环境），启动期发一次 CSI 16t 探测并缓存
+        if let Some(px) = probe_csi_16t_cell_px(writer) {
+            self.cached_cell_px = Some(px);
+        }
+    }
+
+    pub(super) fn refresh_cell_px_from_ioctl(&mut self) {
+        if let Some(px) = window_size_cell_px() {
+            self.cached_cell_px = Some(px);
+        }
+    }
 }
 
-fn terminal_cell_aspect() -> Option<f64> {
+fn window_size_cell_px() -> Option<(u32, u32)> {
     let ws = terminal::window_size().ok()?;
     if ws.columns == 0 || ws.rows == 0 || ws.width == 0 || ws.height == 0 {
         return None;
     }
-    let cell_w = ws.width as f64 / ws.columns as f64;
-    let cell_h = ws.height as f64 / ws.rows as f64;
-    if cell_w > 0.0 && cell_h > 0.0 {
-        Some((cell_h / cell_w).clamp(1.4, 2.4))
-    } else {
-        None
-    }
+    let cw = ((ws.width as f64 / ws.columns as f64).round() as u32).clamp(2, 64);
+    let ch = ((ws.height as f64 / ws.rows as f64).round() as u32).clamp(4, 128);
+    Some((cw, ch))
 }
 
-fn terminal_cell_width_px(min_px: u16, max_px: u16) -> Option<u32> {
-    let ws = terminal::window_size().ok()?;
-    if ws.columns == 0 || ws.width == 0 {
+fn probe_csi_16t_cell_px<W: Write>(writer: &mut W) -> Option<(u32, u32)> {
+    let _ = write!(writer, "\x1b[16t");
+    let _ = writer.flush();
+
+    let deadline = Instant::now() + Duration::from_millis(50);
+    let mut resp = Vec::with_capacity(64);
+    let mut pfd = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+
+    while Instant::now() < deadline {
+        let rem_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(1, 25) as i32;
+        let ready = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
+        if ready <= 0 || (pfd.revents & libc::POLLIN) == 0 {
+            continue;
+        }
+        let mut buf = [0u8; 64];
+        let n = unsafe { libc::read(0, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        if n <= 0 {
+            break;
+        }
+        resp.extend_from_slice(&buf[..n as usize]);
+        if let Some(px) = parse_csi_16t_response(&resp) {
+            return Some(px);
+        }
+    }
+    None
+}
+
+fn parse_csi_16t_response(resp: &[u8]) -> Option<(u32, u32)> {
+    let text = std::str::from_utf8(resp).ok()?;
+    let start = text.find("\x1b[6;")?;
+    let rest = &text[start + 4..];
+    let end = rest.find('t')?;
+    let mut parts = rest[..end].split(';');
+    let cell_h: u32 = parts.next()?.parse().ok()?;
+    let cell_w: u32 = parts.next()?.parse().ok()?;
+    if cell_w == 0 || cell_h == 0 {
         return None;
     }
-    Some((ws.width / ws.columns).clamp(min_px, max_px) as u32)
+    Some((cell_w.clamp(2, 64), cell_h.clamp(4, 128)))
 }
 
 /// 暂停状态下尺寸/模式变更时的轻量双线性 RGB 缩放，确保静止帧即时适配新布局且不触发 Seek 跳帧
@@ -410,5 +475,19 @@ pub(super) fn resize_rgb_bilinear(src: &RgbFrame, dst_w: u32, dst_h: u32) -> Rgb
         height: dst_h,
         data: out,
         pts: src.pts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_csi_16t_response;
+
+    #[test]
+    fn test_parse_csi_16t_response() {
+        assert_eq!(parse_csi_16t_response(b"\x1b[6;17;5t"), Some((5, 17)));
+        assert_eq!(parse_csi_16t_response(b"\x1b[6;22;11t"), Some((11, 22)));
+        assert_eq!(parse_csi_16t_response(b"noise\x1b[6;24;12t"), Some((12, 24)));
+        assert_eq!(parse_csi_16t_response(b"\x1b[6;0;10t"), None);
+        assert_eq!(parse_csi_16t_response(b"\x1b[?62c"), None);
     }
 }
