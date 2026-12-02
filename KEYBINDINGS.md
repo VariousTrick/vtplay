@@ -11,6 +11,8 @@
 | `-` / `_` / `9` | 音量 -5% | `volume -0.05` |
 | `x` | 静音 / 取消静音 | `mute` |
 | `m` | 切换渲染模式（`Kitty` → `Sixel`(若支持) → `Sextant` → `HalfBlock` → `Braille` → `ASCII`） | `cycle-mode` |
+| `v` | 切换画面填充模式（`Contain` 适应 → `Cover` 裁剪填满 → `Stretch` 拉伸填满） | `fit` |
+| `w` | 开关局部放大与平移模式（`←/→/↑/↓` 或 `hjkl` 平移、`+/-` 缩放、`0/r` 重置、`Esc` 退出） | `zoom` |
 | `h` | **切换解码方式**（运行时热重建：`H/W` 硬件加速 ⇄ `S/W` CPU 软解） | `toggle-hwdec` |
 | `c` | 切换 3D LUT 色彩风格（`原画` / `高反差黑白` / `自定义拧色` / `~/.config/vtplay/luts/*.cube`） | `cycle-filter` |
 | `C` | **打开 / 关闭 LUT 列表选择浮层**（`↑`/`↓` 选片，按 `Enter` 立即应用并懒加载） | `lut-menu` |
@@ -24,7 +26,7 @@
 | `Tab` | **显示 / 隐藏底部轻量进度控制条**（时间/进度条/模式/音量/滤镜/倍速） | `bottom-bar` |
 | `l` | **A-B 片段循环**三态切换（设 A → 设 B 开始循环 → 清除，进度条绿色高亮） | `ab-loop` |
 | `g` | **输入时间精确跳转**（支持 `MM:SS` / `HH:MM:SS` / 秒数，`Esc` 取消） | `goto-time` |
-| `:` | **打开播放中命令输入窗口**（支持 `Tab` 补全、`↑/↓` 历史及 `:goto` / `:mode` / `:hwdec` / `:sub` / `:lut` 等命令） | `command` |
+| `:` | **打开播放中命令输入窗口**（支持 `Tab` 补全、`↑/↓` 历史及 `:goto` / `:mode` / `:fit` / `:zoom` / `:hwdec` / `:sub` / `:lut` 等命令） | `command` |
 | `[` / `]` | **变速不变调**（`0.20x ~ 4.00x`，默认步进 `±0.10x`，近 `1.00x` 自动吸附） | `speed-down` / `speed-up` |
 | `s` | **显示 / 隐藏外挂 `.srt` 字幕** | `sub-toggle` |
 | `S` | **打开 / 关闭外挂字幕轨道选择浮层**（手动加载同目录 `.srt`） | `sub-menu` |

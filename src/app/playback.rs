@@ -5,7 +5,11 @@ use crate::config::RenderMode;
 use crate::core::clock::SyncDecision;
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, VtplayError};
-use crate::render::{Layout, buffer::RgbFrame, transform::VideoTransform};
+use crate::render::{
+    Layout,
+    buffer::RgbFrame,
+    transform::{FitMode, VideoTransform},
+};
 use crate::tui::PlaylistEntry;
 use crossterm::terminal;
 use std::io::Write;
@@ -24,10 +28,12 @@ struct LayoutState {
     target_w: u32,
     target_h: u32,
     transform: VideoTransform,
+    fit_mode: FitMode,
+    zoom_level: f64,
 }
 
 impl LayoutState {
-    fn init(app: &App, pipeline: &PlaybackPipeline) -> Result<Self> {
+    fn init(app: &mut App, pipeline: &PlaybackPipeline) -> Result<Self> {
         let (term_w, term_h) = terminal::size()?;
         let sidebar_w = app.playlist.sidebar_width(term_w);
         let avail_w = term_w.saturating_sub(sidebar_w).max(20);
@@ -57,6 +63,8 @@ impl LayoutState {
             target_w,
             target_h,
             transform: app.render_engine.transform(),
+            fit_mode: app.render_engine.fit_mode(),
+            zoom_level: app.render_engine.zoom_pan().zoom,
         })
     }
 
@@ -77,8 +85,13 @@ impl LayoutState {
             _ => cur_term_h.saturating_sub(1 + diag_rows + sub_rows).max(1),
         };
         let cur_transform = app.render_engine.transform();
+        let cur_fit = app.render_engine.fit_mode();
+        let cur_zoom = app.render_engine.zoom_pan().zoom;
         let transform_changed = cur_transform != self.transform;
+        let fit_or_zoom_changed =
+            cur_fit != self.fit_mode || (cur_zoom - self.zoom_level).abs() > 0.01;
         let geometry_changed = transform_changed
+            || fit_or_zoom_changed
             || diag_rows != self.diag_rows
             || sub_rows != self.sub_rows
             || sidebar_w != self.sidebar_w
@@ -105,6 +118,8 @@ impl LayoutState {
         }
 
         self.transform = cur_transform;
+        self.fit_mode = cur_fit;
+        self.zoom_level = cur_zoom;
         self.diag_rows = diag_rows;
         self.sub_rows = sub_rows;
         self.term_w = cur_term_w;

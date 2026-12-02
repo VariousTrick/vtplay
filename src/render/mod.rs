@@ -19,7 +19,9 @@ use crate::render::halfblock::HalfBlockRenderer;
 use crate::render::kitty::KittyRenderer;
 use crate::render::sextant::SextantRenderer;
 use crate::render::sixel::SixelRenderer;
-use crate::render::transform::{Rotation, VideoTransform};
+use crate::render::transform::{
+    FitMode, Rotation, VideoTransform, ZoomPan, compute_crop_rect, crop_and_scale_rgb,
+};
 use std::io::Write;
 
 /// 屏幕布局与居中排版参数
@@ -45,6 +47,9 @@ pub struct RenderEngine {
     filter: ColorFilter,
     transform: VideoTransform,
     transform_scratch: Vec<u8>,
+    fit_mode: FitMode,
+    zoom_pan: ZoomPan,
+    viewport_crop: Option<(f64, u32, u32)>,
     kitty_shm_probed: bool,
     sixel_probed: bool,
 }
@@ -73,6 +78,9 @@ impl RenderEngine {
             filter: ColorFilter::with_hue_config(filter_preset, custom_hue_deg, custom_hue_width),
             transform: VideoTransform::default(),
             transform_scratch: Vec::new(),
+            fit_mode: FitMode::Contain,
+            zoom_pan: ZoomPan::default(),
+            viewport_crop: None,
             kitty_shm_probed: false,
             sixel_probed: false,
         }
@@ -256,7 +264,32 @@ impl RenderEngine {
         self.transform
     }
 
-    /// 渲染当前帧到终端（先执行方向变换，再执行 3D LUT 色彩风格化，最后结合 Layout 居中输出）
+    pub fn fit_mode(&self) -> FitMode {
+        self.fit_mode
+    }
+
+    pub fn set_fit_mode(&mut self, mode: FitMode) {
+        self.fit_mode = mode;
+    }
+
+    pub fn cycle_fit_mode(&mut self) -> FitMode {
+        self.fit_mode = self.fit_mode.cycle();
+        self.fit_mode
+    }
+
+    pub fn zoom_pan(&self) -> ZoomPan {
+        self.zoom_pan
+    }
+
+    pub fn zoom_pan_mut(&mut self) -> &mut ZoomPan {
+        &mut self.zoom_pan
+    }
+
+    pub fn set_viewport_output(&mut self, box_aspect: f64, out_w: u32, out_h: u32) {
+        self.viewport_crop = Some((box_aspect, out_w, out_h));
+    }
+
+    /// 渲染当前帧到终端（先执行方向变换与填充/局部裁剪，再执行 3D LUT 色彩风格化，最后结合 Layout 居中输出）
     pub fn render_frame<W: Write>(
         &mut self,
         frame: &mut RgbFrame,
@@ -264,6 +297,27 @@ impl RenderEngine {
         writer: &mut W,
     ) -> Result<()> {
         self.transform.apply(frame, &mut self.transform_scratch);
+        if self.fit_mode == FitMode::Cover || !self.zoom_pan.is_identity() {
+            if let Some((box_aspect, out_w, out_h)) = self.viewport_crop {
+                let rect = compute_crop_rect(
+                    frame.width,
+                    frame.height,
+                    box_aspect,
+                    self.fit_mode,
+                    self.zoom_pan,
+                );
+                let (dst_w, dst_h) = if self.current_mode == RenderMode::Kitty
+                    && out_w >= rect.2
+                    && out_h >= rect.3
+                {
+                    // Kitty 由终端按 c/r 网格缩放显示；纯放大时直接输出源裁剪尺寸，省去 CPU 插值与多余 SHM 传输
+                    (rect.2, rect.3)
+                } else {
+                    (out_w, out_h)
+                };
+                crop_and_scale_rgb(frame, rect, dst_w, dst_h, &mut self.transform_scratch);
+            }
+        }
         self.filter.apply_in_place(&mut frame.data);
         match self.current_mode {
             RenderMode::Kitty => self.kitty.render(frame, layout, writer),

@@ -31,6 +31,10 @@ pub enum PlayerAction {
     ToggleFlipH,
     /// 切换垂直翻转 (V)
     ToggleFlipV,
+    /// 切换画面填充模式 (Contain / Cover / Stretch，默认 v)
+    CycleFitMode,
+    /// 进入/退出局部缩放与平移模式 (默认 w)
+    ToggleZoomMode,
     /// 切换 OSD 详细诊断面板 (o)
     ToggleOsd,
     /// 切换底部轻量观影控制条 (Tab)
@@ -293,6 +297,8 @@ pub fn parse_action(spec: &str) -> Option<PlayerAction> {
         }
         "flip-h" | "mirror-h" => Some(PlayerAction::ToggleFlipH),
         "flip-v" | "mirror-v" => Some(PlayerAction::ToggleFlipV),
+        "fit" | "cycle-fit" => Some(PlayerAction::CycleFitMode),
+        "zoom" | "zoom-mode" => Some(PlayerAction::ToggleZoomMode),
         "osd" | "stats" => Some(PlayerAction::ToggleOsd),
         "bottom-bar" | "bar" => Some(PlayerAction::ToggleBottomBar),
         "help" => Some(PlayerAction::ToggleHelp),
@@ -363,6 +369,8 @@ pub fn format_action(action: PlayerAction) -> String {
         PlayerAction::Rotate(d) => format!("rotate {d}"),
         PlayerAction::ToggleFlipH => "flip-h".to_string(),
         PlayerAction::ToggleFlipV => "flip-v".to_string(),
+        PlayerAction::CycleFitMode => "fit".to_string(),
+        PlayerAction::ToggleZoomMode => "zoom".to_string(),
         PlayerAction::ToggleOsd => "osd".to_string(),
         PlayerAction::ToggleBottomBar => "bottom-bar".to_string(),
         PlayerAction::ToggleHelp => "help".to_string(),
@@ -429,6 +437,8 @@ pub fn describe_action(action: PlayerAction, lang: Lang) -> String {
         PlayerAction::Rotate(d) => i18n.tr_fmt("key.rot_ccw", &[("deg", &d.to_string())]),
         PlayerAction::ToggleFlipH => i18n.tr("key.flip_h").to_string(),
         PlayerAction::ToggleFlipV => i18n.tr("key.flip_v").to_string(),
+        PlayerAction::CycleFitMode => i18n.tr("key.cycle_fit").to_string(),
+        PlayerAction::ToggleZoomMode => i18n.tr("key.toggle_zoom").to_string(),
         PlayerAction::ToggleOsd => i18n.tr("key.osd").to_string(),
         PlayerAction::ToggleBottomBar => i18n.tr("key.bottom_bar").to_string(),
         PlayerAction::ToggleHelp => i18n.tr("key.help").to_string(),
@@ -534,6 +544,8 @@ impl Default for KeyMap {
             (KeyCombo::new(Char('r')), PlayerAction::Rotate(90)),
             (KeyCombo::new(Char('M')), PlayerAction::ToggleFlipH),
             (KeyCombo::new(Char('V')), PlayerAction::ToggleFlipV),
+            (KeyCombo::new(Char('v')), PlayerAction::CycleFitMode),
+            (KeyCombo::new(Char('w')), PlayerAction::ToggleZoomMode),
             (KeyCombo::new(Char('{')), PlayerAction::AdjustFilterHue(-10)),
             (KeyCombo::new(Char('}')), PlayerAction::AdjustFilterHue(10)),
             (KeyCombo::new(Char('o')), PlayerAction::ToggleOsd),
@@ -632,6 +644,8 @@ pub fn complete_command_prefix(prefix: &str) -> Option<&'static str> {
         "rotate",
         "flip-h",
         "flip-v",
+        "fit",
+        "zoom",
         "ab-loop",
         "playlist",
         "pause",

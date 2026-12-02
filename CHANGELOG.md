@@ -4,6 +4,18 @@
 
 ---
 
+## [Unreleased] - 2026-12-03
+
+### 🔍 画面填充模式切换（`Contain` / `Cover` / `Stretch`）+ 局部放大与平移（Zoom & Pan）
+- **统一 ROI 裁剪缩放管线（`src/render/transform.rs`、`src/render/mod.rs`）**：
+  - 新增 `FitMode`（`Contain` / `Cover` / `Stretch`）与 `ZoomPan`（`1.0x ~ 4.0x` 倍率与归一化平移 `pan_x` / `pan_y`），通过 `compute_crop_rect` 与 `crop_and_scale_rgb` 统一计算源画面裁剪区域与目标输出尺寸；
+  - `Contain` 且 `zoom == 1.0` 时走零拷贝/零开销直通路径；Kitty 大窗口纯放大时直接输出源裁剪尺寸交由终端网格缩放，避免 CPU 端无意义放大与多余共享内存传输；通用软件缩放改用预计算 X 轴映射表 + Q8 整数定点数双线性插值；暂停状态下切换填充模式或缩放/平移可实时重绘。
+- **快捷键与命令栏控制（`src/tui/event.rs`、`src/app/input.rs`、`src/tui/osd.rs`）**：
+  - 新增 `v`（`fit`）轮切填充模式、`w`（`zoom`）开关局部放大与平移交互模式（`←/→/↑/↓` 或 `hjkl` 平移、`+/-` 缩放、`0/r` 重置、`Esc/Enter/w` 退出，底部栏实时显示 `[ZOOM {:.2}x]` 操作提示）；
+  - 命令栏支持 `:fit <contain|cover|stretch>` 与 `:zoom [val|reset|off]`，`R` 一键重置同步恢复 `Contain` 与 `1.0x` 缩放。
+
+---
+
 ## [0.3.11] - 2026-12-02
 
 ### 🧩 架构拆分 + CLI 契约重构 + Seek 竞态修复

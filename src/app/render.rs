@@ -3,6 +3,7 @@ use super::App;
 use crate::config::RenderMode;
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::Result;
+use crate::render::transform::FitMode;
 use crate::render::{Layout, buffer::RgbFrame};
 use crate::subtitle::SubtitleRenderKey;
 use crate::tui::{OsdState, text_width::str_width};
@@ -79,9 +80,9 @@ impl App {
         Ok(())
     }
 
-    /// 严格遵循物理字符几何与 Contain 算法计算等比居中尺寸（自适应保留黑边，100% 杜绝裁切失真）
+    /// 严格遵循物理字符几何与填充模式（Contain / Cover / Stretch）及缩放倍率计算视口与解码目标尺寸
     pub(super) fn calculate_contain_layout(
-        &self,
+        &mut self,
         src_w: u32,
         src_h: u32,
         term_w: u16,
@@ -96,10 +97,13 @@ impl App {
                 term_w,
                 term_h: video_term_h,
             };
+            self.render_engine.set_viewport_output(16.0 / 9.0, 160, 90);
             return (layout, 160, 90);
         }
 
         let transform = self.render_engine.transform();
+        let fit_mode = self.render_engine.fit_mode();
+        let zoom = self.render_engine.zoom_pan().zoom.clamp(1.0, 4.0);
         let (disp_w, disp_h) = transform.display_dimensions(src_w, src_h);
         let vid_aspect = (disp_w as f64) / (disp_h as f64);
         let max_cols = term_w as f64;
@@ -114,21 +118,23 @@ impl App {
         // 视口物理几何纵横比
         let term_aspect = max_cols / (max_rows * font_aspect);
 
-        // 严格遵循 Aspect Ratio Contain（保持原画比例，等比最大化铺满）：
-        // 当视口偏宽时：高度必然 100% 顶满整个视口，pad_y 严格为 0；
-        // 当视口偏高时：宽度必然 100% 顶满整个视口，pad_x 严格为 0。
-        let (render_cols, render_rows, pad_x, pad_y) = if term_aspect >= vid_aspect {
-            let r = video_term_h;
-            let c_float = (max_rows * font_aspect * vid_aspect).round();
-            let c = (c_float.clamp(2.0, max_cols) as u16).min(term_w);
-            let px = term_w.saturating_sub(c) / 2;
-            (c, r, px, 0)
-        } else {
-            let c = term_w;
-            let r_float = (max_cols / (font_aspect * vid_aspect)).round();
-            let r = (r_float.clamp(2.0, max_rows) as u16).min(video_term_h);
-            let py = video_term_h.saturating_sub(r) / 2;
-            (c, r, 0, py)
+        let (render_cols, render_rows, pad_x, pad_y, out_aspect) = match fit_mode {
+            FitMode::Contain => {
+                if term_aspect >= vid_aspect {
+                    let r = video_term_h;
+                    let c_float = (max_rows * font_aspect * vid_aspect).round();
+                    let c = (c_float.clamp(2.0, max_cols) as u16).min(term_w);
+                    let px = term_w.saturating_sub(c) / 2;
+                    (c, r, px, 0, vid_aspect)
+                } else {
+                    let c = term_w;
+                    let r_float = (max_cols / (font_aspect * vid_aspect)).round();
+                    let r = (r_float.clamp(2.0, max_rows) as u16).min(video_term_h);
+                    let py = video_term_h.saturating_sub(r) / 2;
+                    (c, r, 0, py, vid_aspect)
+                }
+            }
+            FitMode::Cover | FitMode::Stretch => (term_w, video_term_h, 0, 0, term_aspect),
         };
 
         let layout = Layout {
@@ -140,39 +146,39 @@ impl App {
             term_h: video_term_h,
         };
 
-        let (disp_px_w, disp_px_h) = match self.render_engine.current_mode() {
+        let (out_px_w, out_px_h) = match self.render_engine.current_mode() {
             RenderMode::Kitty => {
-                // 对齐 MPV：在 Kitty 协议模式下，终端具备 GPU 级别的双三次滤波硬件缩放。
-                // 现代高清屏（1080p HiDPI / 2K / 4K）单字符物理宽度通常为 18~24 像素，
-                // 保留足够超采样细节以维持清晰度。
                 let est_col_width = self
                     .cached_cell_px
                     .map(|(w, _)| w.clamp(4, 64))
                     .unwrap_or(18);
                 let viewport_px = render_cols as u32 * est_col_width;
-                let raw_w = viewport_px.clamp(320.min(disp_w), disp_w).max(2);
+                let max_out_w = if fit_mode == FitMode::Contain {
+                    disp_w
+                } else {
+                    viewport_px.max(disp_w)
+                };
+                let raw_w = viewport_px.clamp(320.min(max_out_w), max_out_w).max(2);
                 let px_w = (raw_w & !1).max(2);
-                let raw_h = ((px_w as f64) / vid_aspect).round() as u32;
+                let raw_h = ((px_w as f64) / out_aspect).round() as u32;
                 let px_h = (raw_h & !1).max(2);
                 (px_w, px_h)
             }
             RenderMode::Sixel => {
-                // Sixel 按 1:1 物理像素绘制，必须严格落在 render_cols * cell_w 与 render_rows * cell_h 框内，
-                // 避免偏离居中框或超出底部行触发终端滚屏刷花 OSD
+                // Sixel 按 1:1 物理像素绘制，必须严格落在 render_cols * cell_w 与 render_rows * cell_h 框内
                 let (cell_w, cell_h) = self.cached_cell_px.unwrap_or((10, 18));
                 let box_w = (render_cols as u32 * cell_w).max(2);
                 let box_h = (render_rows as u32 * cell_h).max(6);
-                let (raw_w, raw_h) = if (box_w as f64 / box_h as f64) >= vid_aspect {
+                let (raw_w, raw_h) = if (box_w as f64 / box_h as f64) >= out_aspect {
                     let h = box_h;
-                    let w = ((h as f64) * vid_aspect).round() as u32;
+                    let w = ((h as f64) * out_aspect).round() as u32;
                     (w, h)
                 } else {
                     let w = box_w;
-                    let h = ((w as f64) / vid_aspect).round() as u32;
+                    let h = ((w as f64) / out_aspect).round() as u32;
                     (w, h)
                 };
                 let px_w = (raw_w.min(box_w) & !1).max(2);
-                // 向下对齐到 Sixel 6px band 边界，确保绝不越过 render_rows 底部
                 let px_h = ((raw_h.min(box_h) / 6) * 6).max(6);
                 (px_w, px_h)
             }
@@ -197,6 +203,27 @@ impl App {
                 (px_w, px_h)
             }
         };
+
+        let box_aspect = out_px_w as f64 / out_px_h.max(1) as f64;
+        self.render_engine
+            .set_viewport_output(box_aspect, out_px_w, out_px_h);
+
+        let (base_dec_w, base_dec_h) = if fit_mode == FitMode::Cover {
+            if vid_aspect > box_aspect {
+                let h = out_px_h;
+                let w = ((h as f64 * vid_aspect).round() as u32).max(out_px_w);
+                (w, h)
+            } else {
+                let w = out_px_w;
+                let h = ((w as f64 / vid_aspect).round() as u32).max(out_px_h);
+                (w, h)
+            }
+        } else {
+            (out_px_w, out_px_h)
+        };
+
+        let disp_px_w = (((base_dec_w as f64 * zoom).round() as u32).min(disp_w) & !1).max(2);
+        let disp_px_h = (((base_dec_h as f64 * zoom).round() as u32).min(disp_h) & !1).max(2);
 
         let (target_px_w, target_px_h) = if transform.rotation.swaps_dimensions() {
             (disp_px_h, disp_px_w)

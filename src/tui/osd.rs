@@ -125,6 +125,12 @@ pub struct OsdState {
     /// 播放中命令输入缓冲 (Some 表示处于 : 命令窗口状态)
     pub command_input: Option<String>,
 
+    /// 是否处于局部缩放与平移模式
+    pub zoom_mode: bool,
+
+    /// 当前局部缩放倍率 (1.0 为原大小)
+    pub zoom_level: f64,
+
     /// 跨目录手动加载字幕路径输入缓冲
     pub sub_path_input: Option<String>,
 
@@ -194,6 +200,8 @@ impl Default for OsdState {
             ab_loop: (None, None),
             goto_input: None,
             command_input: None,
+            zoom_mode: false,
+            zoom_level: 1.0,
             sub_path_input: None,
             sub_confirm_prompt: None,
             active_popup: None,
@@ -363,6 +371,7 @@ impl OsdState {
         let active_toast = self.active_popup.as_ref().map(|p| p.kind.clone());
         let is_seek = matches!(active_toast, Some(OsdPopupKind::Seek { .. }));
         let show_bottom = self.command_input.is_some()
+            || self.zoom_mode
             || self.goto_input.is_some()
             || self.sub_path_input.is_some()
             || self.sub_confirm_prompt.is_some()
@@ -428,6 +437,13 @@ impl OsdState {
                 let _ = write!(
                     out,
                     " {C_CYAN}:{C_RESET} {C_TEXT_MAIN}{buf}_{C_RESET}   {C_TEXT_DIM}{hint}{C_RESET}"
+                );
+            } else if self.zoom_mode {
+                let hint = i18n.tr("osd.zoom_hint");
+                let _ = write!(
+                    out,
+                    " {C_CYAN}[ZOOM {:.2}x]{C_RESET}   {C_TEXT_MAIN}{hint}{C_RESET}",
+                    self.zoom_level
                 );
             } else if let Some(buf) = &self.sub_path_input {
                 let prompt = i18n.osd_sub_path_prompt();

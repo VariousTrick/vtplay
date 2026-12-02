@@ -3,7 +3,7 @@ use super::App;
 use crate::config::{HwdecMode, RenderMode};
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::Result;
-use crate::render::transform::VideoTransform;
+use crate::render::transform::{FitMode, VideoTransform};
 use crate::tui::event::{complete_command_prefix, parse_action};
 use crate::tui::{
     FavoritesManager, LoopMode, PlayerAction, PlaylistEntry, PlaylistTab, drain_actions,
@@ -37,6 +37,10 @@ impl App {
         }
         if self.osd_state.command_input.is_some() {
             return self.handle_command_input(pipeline, current_url, writer);
+        }
+        if self.osd_state.zoom_mode {
+            self.handle_zoom_mode_keys()?;
+            return Ok(false);
         }
         if self.osd_state.goto_input.is_some() {
             self.handle_goto_input(pipeline)?;
@@ -437,6 +441,56 @@ impl App {
                     return Ok(());
                 }
             }
+            "fit" => {
+                let Some(mode) = arg.and_then(FitMode::from_str) else {
+                    self.osd_state
+                        .trigger_notice(self.i18n().tr_fmt("notice.unknown_command", &[("cmd", cmd)]));
+                    return Ok(());
+                };
+                self.render_engine.set_fit_mode(mode);
+                self.needs_paused_redraw = true;
+                let lbl = mode.label(self.lang);
+                self.osd_state
+                    .trigger_notice(self.i18n().tr_fmt("notice.fit_mode", &[("mode", lbl)]));
+                return Ok(());
+            }
+            "zoom" => {
+                match arg {
+                    None => {
+                        self.osd_state.zoom_mode = !self.osd_state.zoom_mode;
+                        self.osd_state.zoom_level = self.render_engine.zoom_pan().zoom;
+                        self.needs_paused_redraw = true;
+                    }
+                    Some(a) if a.eq_ignore_ascii_case("reset") || a.eq_ignore_ascii_case("off") => {
+                        self.render_engine.zoom_pan_mut().reset();
+                        self.osd_state.zoom_mode = false;
+                        self.osd_state.zoom_level = 1.0;
+                        self.needs_paused_redraw = true;
+                        self.osd_state
+                            .trigger_notice(self.i18n().tr("notice.zoom_reset"));
+                    }
+                    Some(a) => {
+                        if let Ok(z) = a.parse::<f64>() {
+                            let clamped = z.clamp(1.0, 4.0);
+                            self.render_engine.zoom_pan_mut().zoom = clamped;
+                            if (clamped - 1.0).abs() < 0.01 {
+                                self.render_engine.zoom_pan_mut().reset();
+                            }
+                            self.osd_state.zoom_level = self.render_engine.zoom_pan().zoom;
+                            self.needs_paused_redraw = true;
+                            self.osd_state.trigger_notice(format!(
+                                "[ZOOM] {:.2}x",
+                                self.osd_state.zoom_level
+                            ));
+                        } else {
+                            self.osd_state.trigger_notice(
+                                self.i18n().tr_fmt("notice.unknown_command", &[("cmd", cmd)]),
+                            );
+                        }
+                    }
+                }
+                return Ok(());
+            }
             _ => {}
         }
 
@@ -446,6 +500,52 @@ impl App {
         } else {
             self.osd_state
                 .trigger_notice(self.i18n().tr_fmt("notice.unknown_command", &[("cmd", cmd)]));
+        }
+        Ok(())
+    }
+
+    fn handle_zoom_mode_keys(&mut self) -> Result<()> {
+        let keys = drain_raw_keys(Duration::from_millis(1))?;
+        for key in keys {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('w') => {
+                    self.osd_state.zoom_mode = false;
+                    self.needs_paused_redraw = true;
+                    break;
+                }
+                KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char(']') => {
+                    self.render_engine.zoom_pan_mut().adjust_zoom(0.25);
+                    self.osd_state.zoom_level = self.render_engine.zoom_pan().zoom;
+                    self.needs_paused_redraw = true;
+                }
+                KeyCode::Char('-') | KeyCode::Char('_') | KeyCode::Char('[') => {
+                    self.render_engine.zoom_pan_mut().adjust_zoom(-0.25);
+                    self.osd_state.zoom_level = self.render_engine.zoom_pan().zoom;
+                    self.needs_paused_redraw = true;
+                }
+                KeyCode::Char('0') | KeyCode::Char('r') => {
+                    self.render_engine.zoom_pan_mut().reset();
+                    self.osd_state.zoom_level = 1.0;
+                    self.needs_paused_redraw = true;
+                }
+                KeyCode::Left | KeyCode::Char('h') => {
+                    self.render_engine.zoom_pan_mut().pan_by(-0.15, 0.0);
+                    self.needs_paused_redraw = true;
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    self.render_engine.zoom_pan_mut().pan_by(0.15, 0.0);
+                    self.needs_paused_redraw = true;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.render_engine.zoom_pan_mut().pan_by(0.0, -0.15);
+                    self.needs_paused_redraw = true;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.render_engine.zoom_pan_mut().pan_by(0.0, 0.15);
+                    self.needs_paused_redraw = true;
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -799,6 +899,18 @@ impl App {
                     .tr_fmt("notice.flip_v", &[("label", &tf.label(self.lang))]);
                 self.osd_state.trigger_notice(msg);
             }
+            PlayerAction::CycleFitMode => {
+                let mode = self.render_engine.cycle_fit_mode();
+                self.needs_paused_redraw = true;
+                let lbl = mode.label(self.lang);
+                self.osd_state
+                    .trigger_notice(self.i18n().tr_fmt("notice.fit_mode", &[("mode", lbl)]));
+            }
+            PlayerAction::ToggleZoomMode => {
+                self.osd_state.zoom_mode = !self.osd_state.zoom_mode;
+                self.osd_state.zoom_level = self.render_engine.zoom_pan().zoom;
+                self.needs_paused_redraw = true;
+            }
             PlayerAction::ToggleOsd => {
                 self.osd_state.toggle_stats();
                 if !self.osd_state.show_stats {
@@ -822,6 +934,10 @@ impl App {
                 self.osd_state.filter_label = None;
                 self.render_engine.set_transform(self.default_transform);
                 self.update_transform_label(self.default_transform);
+                self.render_engine.set_fit_mode(FitMode::Contain);
+                self.render_engine.zoom_pan_mut().reset();
+                self.osd_state.zoom_mode = false;
+                self.osd_state.zoom_level = 1.0;
                 self.speed = 1.0;
                 self.clock.set_speed(1.0);
                 pipeline.set_speed(1.0);
