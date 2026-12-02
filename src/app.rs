@@ -108,7 +108,7 @@ impl App {
         osd.transform_label = if default_transform.is_identity() {
             None
         } else {
-            Some(default_transform.label_for(lang))
+            Some(default_transform.label(lang))
         };
         if let Some(ref lut_path) = effective_config.lut_file {
             if let Err(err) = render_engine.load_filter_lut(lut_path) {
@@ -240,7 +240,7 @@ impl App {
                 self.osd_state.transform_label = if self.default_transform.is_identity() {
                     None
                 } else {
-                    Some(self.default_transform.label_for(self.lang))
+                    Some(self.default_transform.label(self.lang))
                 };
             }
             self.current_seek_gen = 0;
@@ -474,6 +474,7 @@ impl App {
                         )?;
                         self.osd_state.invalidate_kitty_layers();
                         self.subtitle_state.invalidate_cache();
+                        self.playlist.invalidate_cache();
                     }
                     last_transform = self.render_engine.transform();
                     last_diag_rows = diag_rows;
@@ -535,13 +536,12 @@ impl App {
                         .current_audio_pts()
                         .unwrap_or_else(|| self.clock.current_time());
                     self.render_osd(avail_w, cur_term_h, current_pts, &pipeline, out_writer)?;
-                    if self.playlist.visible {
-                        let sb = self.playlist.render_sidebar(
-                            cur_term_w,
-                            cur_term_h,
-                            path_str,
-                            &self.settings,
-                        );
+                    if let Some(sb) = self.playlist.render_if_needed(
+                        cur_term_w,
+                        cur_term_h,
+                        path_str,
+                        &self.settings,
+                    ) {
                         out_writer.write_all(sb.as_bytes())?;
                     }
                     self.render_active_overlays(avail_w, cur_term_h, out_writer)?;
@@ -583,6 +583,7 @@ impl App {
                     )?;
                     self.osd_state.invalidate_kitty_layers();
                     self.subtitle_state.invalidate_cache();
+                    self.playlist.invalidate_cache();
                 }
                 last_transform = self.render_engine.transform();
                 last_diag_rows = diag_rows;
@@ -633,13 +634,12 @@ impl App {
                     .render_frame(&mut frame, &last_layout, out_writer)?;
 
                 self.render_osd(avail_w, cur_term_h, frame.pts, &pipeline, out_writer)?;
-                if self.playlist.visible {
-                    let sb = self.playlist.render_sidebar(
-                        cur_term_w,
-                        cur_term_h,
-                        path_str,
-                        &self.settings,
-                    );
+                if let Some(sb) = self.playlist.render_if_needed(
+                    cur_term_w,
+                    cur_term_h,
+                    path_str,
+                    &self.settings,
+                ) {
                     out_writer.write_all(sb.as_bytes())?;
                 }
                 self.render_active_overlays(avail_w, cur_term_h, out_writer)?;
@@ -749,10 +749,12 @@ impl App {
                 }
             }
             self.render_osd(avail_w, cur_term_h, current_pts, &pipeline, out_writer)?;
-            if self.playlist.visible {
-                let sb =
-                    self.playlist
-                        .render_sidebar(cur_term_w, cur_term_h, path_str, &self.settings);
+            if let Some(sb) = self.playlist.render_if_needed(
+                cur_term_w,
+                cur_term_h,
+                path_str,
+                &self.settings,
+            ) {
                 out_writer.write_all(sb.as_bytes())?;
             }
             self.render_active_overlays(avail_w, cur_term_h, out_writer)?;
@@ -1054,6 +1056,7 @@ impl App {
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
                         self.subtitle_state.invalidate_cache();
+                        self.playlist.invalidate_cache();
                         write!(
                             writer,
                             "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
@@ -1083,6 +1086,7 @@ impl App {
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
                         self.subtitle_state.invalidate_cache();
+                        self.playlist.invalidate_cache();
                         write!(
                             writer,
                             "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
@@ -1337,12 +1341,24 @@ impl App {
                 PlayerAction::BackOrClose => {
                     if self.playlist.visible {
                         self.playlist.visible = false;
+                        self.playlist.invalidate_cache();
                         self.needs_paused_redraw = true;
+                        let (cw, ch) = terminal::size().unwrap_or((120, 40));
+                        if self.playlist.sidebar_width(cw) == 0 && ch > 0 {
+                            write!(
+                                writer,
+                                "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                            )?;
+                            self.osd_state.invalidate_kitty_layers();
+                            self.subtitle_state.invalidate_cache();
+                            writer.flush()?;
+                        }
                     } else if self.subtitle_state.show_menu {
                         self.subtitle_state.show_menu = false;
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
                         self.subtitle_state.invalidate_cache();
+                        self.playlist.invalidate_cache();
                         write!(
                             writer,
                             "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
@@ -1369,6 +1385,18 @@ impl App {
                 PlayerAction::TogglePlaylist => {
                     let vis = self.playlist.toggle_visible();
                     self.needs_paused_redraw = true;
+                    if !vis {
+                        let (cw, _) = terminal::size().unwrap_or((120, 40));
+                        if self.playlist.sidebar_width(cw) == 0 {
+                            write!(
+                                writer,
+                                "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
+                            )?;
+                            self.osd_state.invalidate_kitty_layers();
+                            self.subtitle_state.invalidate_cache();
+                            writer.flush()?;
+                        }
+                    }
                     self.osd_state
                         .trigger_notice(self.i18n().notice_playlist_toggled(vis));
                 }
@@ -1534,6 +1562,7 @@ impl App {
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
                         self.subtitle_state.invalidate_cache();
+                        self.playlist.invalidate_cache();
                         write!(
                             writer,
                             "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
@@ -1581,6 +1610,7 @@ impl App {
                         self.needs_paused_redraw = true;
                         self.osd_state.invalidate_kitty_layers();
                         self.subtitle_state.invalidate_cache();
+                        self.playlist.invalidate_cache();
                         write!(
                             writer,
                             "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
@@ -1611,10 +1641,10 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label_for(self.lang))
+                        Some(tf.label(self.lang))
                     };
                     self.osd_state
-                        .trigger_notice(self.i18n().notice_rotation(&tf.label_for(self.lang)));
+                        .trigger_notice(self.i18n().notice_rotation(&tf.label(self.lang)));
                 }
                 PlayerAction::ToggleFlipH => {
                     let tf = self.render_engine.toggle_flip_h();
@@ -1622,11 +1652,11 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label_for(self.lang))
+                        Some(tf.label(self.lang))
                     };
                     let msg = self
                         .i18n()
-                        .tr_fmt("notice.flip_h", &[("label", &tf.label_for(self.lang))]);
+                        .tr_fmt("notice.flip_h", &[("label", &tf.label(self.lang))]);
                     self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::ToggleFlipV => {
@@ -1635,11 +1665,11 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label_for(self.lang))
+                        Some(tf.label(self.lang))
                     };
                     let msg = self
                         .i18n()
-                        .tr_fmt("notice.flip_v", &[("label", &tf.label_for(self.lang))]);
+                        .tr_fmt("notice.flip_v", &[("label", &tf.label(self.lang))]);
                     self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::ToggleOsd => {
@@ -1670,7 +1700,7 @@ impl App {
                     self.osd_state.transform_label = if self.default_transform.is_identity() {
                         None
                     } else {
-                        Some(self.default_transform.label_for(self.lang))
+                        Some(self.default_transform.label(self.lang))
                     };
                     self.speed = 1.0;
                     self.clock.set_speed(1.0);
@@ -1819,6 +1849,9 @@ impl App {
             self.osd_state
                 .render_with_pixel(term_w, term_h, Some(&mut self.pixel_font))
         {
+            if content.contains("\x1b[2K") {
+                self.playlist.invalidate_cache();
+            }
             write!(writer, "{content}")?;
             if self.osd_state.just_cleared_toast && self.osd_state.paused {
                 self.needs_paused_redraw = true;
@@ -1872,6 +1905,7 @@ impl App {
             }
             if let Some((r1, r2)) = self.subtitle_state.text_visible_rows.take() {
                 write!(writer, "\x1b[0m\x1b[{r1};1H\x1b[2K\x1b[{r2};1H\x1b[2K")?;
+                self.playlist.invalidate_cache();
             }
             self.subtitle_state.last_rendered = None;
             return Ok(());
@@ -1911,6 +1945,7 @@ impl App {
             }
             if let Some((r1, r2)) = self.subtitle_state.text_visible_rows.take() {
                 write!(writer, "\x1b[0m\x1b[{r1};1H\x1b[2K\x1b[{r2};1H\x1b[2K")?;
+                self.playlist.invalidate_cache();
             }
             return Ok(());
         }
@@ -1918,6 +1953,7 @@ impl App {
         if mode == RenderMode::Kitty {
             if let Some((r1, r2)) = self.subtitle_state.text_visible_rows.take() {
                 write!(writer, "\x1b[0m\x1b[{r1};1H\x1b[2K\x1b[{r2};1H\x1b[2K")?;
+                self.playlist.invalidate_cache();
             }
             if let Some(seq) = self.subtitle_font.render_subtitle_kitty(
                 KITTY_SUBTITLE_ID,
@@ -1945,6 +1981,7 @@ impl App {
                     }
                 }
                 write!(writer, "\x1b[0m\x1b[{row1};1H\x1b[2K\x1b[{row2};1H\x1b[2K")?;
+                self.playlist.invalidate_cache();
                 let start_row = if lines.len() == 1 { row2 } else { row1 };
                 for (i, line) in lines.iter().take(2).enumerate() {
                     let w = str_width(line);

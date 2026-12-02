@@ -38,12 +38,7 @@ impl HistoryItem {
     }
 
     /// 格式化相对时间（如 “5 分钟前”、“昨天”）
-    #[allow(dead_code)]
-    pub fn format_relative_time(&self) -> String {
-        self.format_relative_time_for(crate::i18n::Lang::ZhCn)
-    }
-
-    pub fn format_relative_time_for(&self, lang: crate::i18n::Lang) -> String {
+    pub fn format_relative_time(&self, lang: crate::i18n::Lang) -> String {
         let i18n = crate::i18n::I18n(lang);
         if self.timestamp == 0 {
             return "-".into();

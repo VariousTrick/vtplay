@@ -483,7 +483,7 @@ fn draw_history(f: &mut Frame, items: &[HistoryItem], selected: usize, i18n: I18
                     Cell::from(Line::from(progress).alignment(Alignment::Right))
                         .style(Style::default().fg(C_YELLOW)),
                     Cell::from(
-                        Line::from(item.format_relative_time_for(i18n.0)).alignment(Alignment::Right),
+                        Line::from(item.format_relative_time(i18n.0)).alignment(Alignment::Right),
                     )
                     .style(Style::default().fg(C_MUTED)),
                 ])

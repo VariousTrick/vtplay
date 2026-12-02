@@ -68,12 +68,7 @@ impl VideoTransform {
     }
 
     /// 格式化用于诊断面板与提示的简短描述
-    #[allow(dead_code)]
-    pub fn label(self) -> String {
-        self.label_for(crate::i18n::Lang::ZhCn)
-    }
-
-    pub fn label_for(self, lang: crate::i18n::Lang) -> String {
+    pub fn label(self, lang: crate::i18n::Lang) -> String {
         let i18n = crate::i18n::I18n(lang);
         if self.is_identity() {
             return "0°".to_string();

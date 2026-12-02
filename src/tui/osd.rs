@@ -25,7 +25,6 @@ pub const C_TEXT_DIM: &str = "\x1b[38;2;85;90;110m"; // 暗灰分割与未激活
 pub const C_CYAN: &str = "\x1b[1;38;2;137;220;235m"; // 冰青 (vtplay 标志 / 播放进度)
 pub const C_GREEN: &str = "\x1b[1;38;2;166;227;161m"; // 薄荷绿 (高帧率 / 恢复 / 音量正常)
 pub const C_YELLOW: &str = "\x1b[1;38;2;249;226;175m"; // 暖金 (暂停指示)
-pub const C_PEACH: &str = "\x1b[1;38;2;250;179;135m"; // 蜜桃橙 (音量调节 / 拖拽)
 pub const C_RED: &str = "\x1b[1;38;2;243;139;168m"; // 柔粉红 (静音 / 丢帧 / 快退)
 pub const C_PURPLE: &str = "\x1b[1;38;2;180;190;254m"; // 薰衣草紫 (渲染引擎)
 

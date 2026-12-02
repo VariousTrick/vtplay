@@ -112,7 +112,6 @@ impl LanguageMode {
         }
     }
 
-    #[allow(dead_code)]
     pub fn display_name(self, ui_lang: Lang) -> &'static str {
         let i18n = I18n(ui_lang);
         match self {
@@ -122,7 +121,6 @@ impl LanguageMode {
         }
     }
 
-    #[allow(dead_code)]
     pub fn cycle(self, forward: bool) -> Self {
         let order = [Self::Auto, Self::ZhCn, Self::EnUs];
         let pos = order.iter().position(|&m| m == self).unwrap_or(0);
@@ -324,14 +322,6 @@ impl I18n {
         self.tr("pl.tab_favorites")
     }
 
-    pub fn pl_fav_badge(self, is_fav: bool) -> &'static str {
-        if is_fav {
-            self.tr("pl.fav_active")
-        } else {
-            self.tr("pl.fav_inactive")
-        }
-    }
-
     pub fn pl_empty_queue(self) -> &'static str {
         self.tr("pl.empty_queue")
     }
@@ -344,12 +334,12 @@ impl I18n {
         self.tr("pl.empty_favs")
     }
 
-    pub fn pl_help_line1(self) -> &'static str {
-        self.tr("pl.help_line1")
+    pub fn pl_help_compact(self) -> &'static str {
+        self.tr("pl.help_compact")
     }
 
-    pub fn pl_help_line2(self) -> &'static str {
-        self.tr("pl.help_line2")
+    pub fn pl_help_narrow(self) -> &'static str {
+        self.tr("pl.help_narrow")
     }
 
     // --- 启动器界面 ---
