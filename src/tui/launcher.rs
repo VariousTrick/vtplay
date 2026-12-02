@@ -452,10 +452,10 @@ impl Launcher {
                         self.screen = LauncherScreen::MainMenu { selected: 3 };
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 12 } else { *selected - 1 };
+                        *selected = if *selected == 0 { 13 } else { *selected - 1 };
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 13;
+                        *selected = (*selected + 1) % 14;
                     }
                     KeyCode::Left => {
                         if *selected == 3 {
@@ -498,6 +498,10 @@ impl Launcher {
                             *saved_notice = true;
                         } else if *selected == 11 {
                             self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 12 {
+                            self.settings.language = self.settings.language.cycle(false);
                             let _ = self.settings.save();
                             *saved_notice = true;
                         } else if *selected == 2 {
@@ -557,7 +561,10 @@ impl Launcher {
                             11 => {
                                 self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
                             }
-                            12 => {}
+                            12 => {
+                                self.settings.language = self.settings.language.cycle(true);
+                            }
+                            13 => {}
                             _ => {}
                         }
                         let _ = self.settings.save();

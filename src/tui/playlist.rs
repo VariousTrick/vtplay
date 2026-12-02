@@ -1,4 +1,5 @@
 // 右侧分屏三分区播放列表（当前列表 / 历史记录 / 收藏夹）状态管理与渲染组件
+use crate::i18n::I18n;
 use crate::tui::history::{HistoryItem, HistoryManager};
 use crate::tui::osd::{
     C_BADGE_BG, C_CYAN, C_GREEN, C_PEACH, C_PURPLE, C_RESET, C_TEXT_DIM, C_TEXT_MAIN, C_TEXT_MUTED,
@@ -308,13 +309,14 @@ impl PlaylistState {
             return String::new();
         }
 
+        let i18n = I18n(settings.language.resolve());
         let start_col = (term_w as usize) - side_w + 1;
         let inner_w = side_w.saturating_sub(2);
         let mut out = String::with_capacity(side_w * (term_h as usize) * 2);
 
         // 第 1 行：3 个分区 Tab 标题栏（透明毛玻璃底，仅激活 Tab 用微高亮徽章）
         let _ = write!(out, "\x1b[1;{start_col}H{C_RESET}{C_TEXT_DIM}│{C_RESET}");
-        let tab_line = self.format_tabs_header(inner_w);
+        let tab_line = self.format_tabs_header(inner_w, i18n);
         out.push_str(&tab_line);
         out.push_str(C_RESET);
 
@@ -323,17 +325,18 @@ impl PlaylistState {
             .favorites_cache
             .iter()
             .any(|f| f.url_or_path == current_url);
-        let auto_badge = match settings.loop_mode {
-            LoopMode::StopAtEnd => format!("{C_TEXT_MUTED}播完停止"),
-            LoopMode::Sequential => format!("{C_GREEN}顺序连播"),
-            LoopMode::LoopPlaylist => format!("{C_CYAN}列表循环"),
-            LoopMode::LoopSingle => format!("{C_YELLOW}单曲循环"),
+        let auto_badge = match (settings.loop_mode, i18n.is_zh()) {
+            (LoopMode::StopAtEnd, true) => format!("{C_TEXT_MUTED}播完停止"),
+            (LoopMode::Sequential, true) => format!("{C_GREEN}顺序连播"),
+            (LoopMode::LoopPlaylist, true) => format!("{C_CYAN}列表循环"),
+            (LoopMode::LoopSingle, true) => format!("{C_YELLOW}单曲循环"),
+            (LoopMode::StopAtEnd, false) => format!("{C_TEXT_MUTED}Stop at end"),
+            (LoopMode::Sequential, false) => format!("{C_GREEN}Sequential"),
+            (LoopMode::LoopPlaylist, false) => format!("{C_CYAN}Loop All"),
+            (LoopMode::LoopSingle, false) => format!("{C_YELLOW}Loop One"),
         };
-        let fav_badge = if is_cur_fav {
-            format!("{C_YELLOW}*已收藏")
-        } else {
-            format!("{C_TEXT_MUTED}-收藏(f)")
-        };
+        let fav_color = if is_cur_fav { C_YELLOW } else { C_TEXT_MUTED };
+        let fav_badge = format!("{fav_color}{}", i18n.pl_fav_badge(is_cur_fav));
         let _ = write!(
             out,
             "\x1b[2;{start_col}H{C_RESET}{C_TEXT_DIM}│{C_RESET} {auto_badge}{C_RESET} {C_TEXT_DIM}│{C_RESET} {fav_badge}{C_RESET}\x1b[K"
@@ -401,9 +404,9 @@ impl PlaylistState {
                 out.push_str(C_RESET);
             } else if row_off == 0 && total_items == 0 {
                 let empty_msg = match self.active_tab {
-                    PlaylistTab::Queue => " (当前列表为空)",
-                    PlaylistTab::History => " (暂无历史记录)",
-                    PlaylistTab::Favorites => " (按 f 收藏当前视频)",
+                    PlaylistTab::Queue => i18n.pl_empty_queue(),
+                    PlaylistTab::History => i18n.pl_empty_history(),
+                    PlaylistTab::Favorites => i18n.pl_empty_favs(),
                 };
                 let short_msg = truncate_to_width(empty_msg, inner_w);
                 let _ = write!(out, "{C_TEXT_MUTED}{short_msg}\x1b[K{C_RESET}");
@@ -415,8 +418,8 @@ impl PlaylistState {
         // 底部两行键位说明栏（term_h - 1, term_h）
         let r_help1 = (term_h as usize).saturating_sub(1);
         let r_help2 = term_h as usize;
-        let help1 = truncate_to_width(" Shift+Up/Dn/jk:选  Shift+L/R/1-3:栏", inner_w);
-        let help2 = truncate_to_width(" Enter:播  Del:删  a:连播  f:藏  p:关", inner_w);
+        let help1 = truncate_to_width(i18n.pl_help_line1(), inner_w);
+        let help2 = truncate_to_width(i18n.pl_help_line2(), inner_w);
         let _ = write!(
             out,
             "\x1b[{r_help1};{start_col}H{C_RESET}{C_TEXT_DIM}│{C_PEACH}{help1}\x1b[K{C_RESET}"
@@ -429,21 +432,24 @@ impl PlaylistState {
         out
     }
 
-    fn format_tabs_header(&self, inner_w: usize) -> String {
+    fn format_tabs_header(&self, inner_w: usize, i18n: I18n) -> String {
+        let q = i18n.pl_tab_queue();
+        let h = i18n.pl_tab_history();
+        let f = i18n.pl_tab_favorites();
         let t1 = if self.active_tab == PlaylistTab::Queue {
-            format!("{C_BADGE_BG}{C_CYAN} 1.列表 {C_RESET}")
+            format!("{C_BADGE_BG}{C_CYAN} {q} {C_RESET}")
         } else {
-            format!("{C_TEXT_MUTED} 1.列表 {C_RESET}")
+            format!("{C_TEXT_MUTED} {q} {C_RESET}")
         };
         let t2 = if self.active_tab == PlaylistTab::History {
-            format!("{C_BADGE_BG}{C_CYAN} 2.历史 {C_RESET}")
+            format!("{C_BADGE_BG}{C_CYAN} {h} {C_RESET}")
         } else {
-            format!("{C_TEXT_MUTED} 2.历史 {C_RESET}")
+            format!("{C_TEXT_MUTED} {h} {C_RESET}")
         };
         let t3 = if self.active_tab == PlaylistTab::Favorites {
-            format!("{C_BADGE_BG}{C_CYAN} 3.收藏 {C_RESET}")
+            format!("{C_BADGE_BG}{C_CYAN} {f} {C_RESET}")
         } else {
-            format!("{C_TEXT_MUTED} 3.收藏 {C_RESET}")
+            format!("{C_TEXT_MUTED} {f} {C_RESET}")
         };
         let _ = inner_w;
         format!(" {t1}{t2}{t3}\x1b[K")
