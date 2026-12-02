@@ -549,20 +549,14 @@ fn draw_settings(
         chunks[0],
     );
 
-    let mode_lbl = match (settings.default_render_mode, i18n.is_zh()) {
-        (RenderMode::Auto, true) => "Auto (自动侦测)",
-        (RenderMode::Kitty, true) => "Kitty (图形协议)",
-        (RenderMode::Sixel, true) => "Sixel (216色像素)",
-        (RenderMode::Sextant, true) => "Sextant (2×3 六分块)",
-        (RenderMode::HalfBlock, true) => "HalfBlock (真彩半块)",
-        (RenderMode::Braille, true) => "Braille (2×4 盲文)",
-        (RenderMode::Auto, false) => "Auto (Detect)",
-        (RenderMode::Kitty, false) => "Kitty (Graphics)",
-        (RenderMode::Sixel, false) => "Sixel (216-color)",
-        (RenderMode::Sextant, false) => "Sextant (2×3)",
-        (RenderMode::HalfBlock, false) => "HalfBlock (TrueColor)",
-        (RenderMode::Braille, false) => "Braille (2×4)",
-        (RenderMode::Ascii, _) => "ASCII",
+    let mode_lbl = match settings.default_render_mode {
+        RenderMode::Auto => i18n.tr("launcher.mode_auto"),
+        RenderMode::Kitty => i18n.tr("launcher.mode_kitty"),
+        RenderMode::Sixel => i18n.tr("launcher.mode_sixel"),
+        RenderMode::Sextant => i18n.tr("launcher.mode_sextant"),
+        RenderMode::HalfBlock => i18n.tr("launcher.mode_halfblock"),
+        RenderMode::Braille => i18n.tr("launcher.mode_braille"),
+        RenderMode::Ascii => i18n.tr("launcher.mode_ascii"),
     };
     let vol_pct = (settings.default_volume * 100.0).round() as u32;
     let labels = i18n.launcher_settings_labels();

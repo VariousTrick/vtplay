@@ -199,20 +199,12 @@ impl LoopMode {
     }
 
     pub fn display_name(self, lang: crate::i18n::Lang) -> &'static str {
-        let zh = lang == crate::i18n::Lang::ZhCn;
+        let i18n = crate::i18n::I18n(lang);
         match self {
-            Self::StopAtEnd => {
-                if zh { "播完停止" } else { "Stop at end" }
-            }
-            Self::Sequential => {
-                if zh { "顺序连播" } else { "Sequential" }
-            }
-            Self::LoopPlaylist => {
-                if zh { "列表循环" } else { "Loop playlist" }
-            }
-            Self::LoopSingle => {
-                if zh { "单曲循环" } else { "Loop single" }
-            }
+            Self::StopAtEnd => i18n.tr("pl.loop_stop"),
+            Self::Sequential => i18n.tr("pl.loop_seq"),
+            Self::LoopPlaylist => i18n.tr("pl.loop_all"),
+            Self::LoopSingle => i18n.tr("pl.loop_one"),
         }
     }
 

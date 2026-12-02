@@ -1,4 +1,49 @@
-// 轻量零依赖国际化（i18n）模块：支持系统语言自动探测与 config.toml 手动切换
+// Factorio 风格静态条目国际化（i18n）模块：编译期 include_str! 打包 locales/*.cfg，零新依赖
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+const ZH_CN_CFG: &str = include_str!("../locales/zh-CN.cfg");
+const EN_US_CFG: &str = include_str!("../locales/en-US.cfg");
+
+static ZH_CN_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+static EN_US_MAP: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+fn table_for(lang: Lang) -> &'static HashMap<String, String> {
+    match lang {
+        Lang::ZhCn => ZH_CN_MAP.get_or_init(|| parse_cfg(ZH_CN_CFG)),
+        Lang::EnUs => EN_US_MAP.get_or_init(|| parse_cfg(EN_US_CFG)),
+    }
+}
+
+/// 解析 Factorio 风格 `[section]` + `key = value` 词表（保留前导空格以兼容列表/对齐前缀）
+pub fn parse_cfg(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut section = String::new();
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            section = trimmed[1..trimmed.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key_part = k.trim();
+        let val_part = v.strip_prefix(' ').unwrap_or(v);
+        let full_key = if section.is_empty() {
+            key_part.to_string()
+        } else {
+            format!("{section}.{key_part}")
+        };
+        map.insert(full_key, val_part.to_string());
+    }
+    map
+}
 
 /// 运行时生效的界面语言
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -69,11 +114,11 @@ impl LanguageMode {
 
     #[allow(dead_code)]
     pub fn display_name(self, ui_lang: Lang) -> &'static str {
-        match (self, ui_lang) {
-            (Self::Auto, Lang::ZhCn) => "Auto (跟随系统)",
-            (Self::Auto, Lang::EnUs) => "Auto (System)",
-            (Self::ZhCn, _) => "简体中文",
-            (Self::EnUs, _) => "English",
+        let i18n = I18n(ui_lang);
+        match self {
+            Self::Auto => i18n.tr("lang.auto"),
+            Self::ZhCn => i18n.tr("lang.zh_cn"),
+            Self::EnUs => i18n.tr("lang.en_us"),
         }
     }
 
@@ -92,589 +137,386 @@ impl LanguageMode {
     }
 }
 
-/// 语义化双语文本访问器（所有文案均按完整句子+命名参数组织，不做半截拼接）
+/// 语义化双语条目访问器（文案全部来自 locales/*.cfg）
 #[derive(Debug, Clone, Copy)]
 pub struct I18n(pub Lang);
 
 impl I18n {
-    pub fn is_zh(self) -> bool {
-        self.0 == Lang::ZhCn
+    pub fn tr(self, key: &str) -> &'static str {
+        if let Some(v) = table_for(self.0).get(key) {
+            return v.as_str();
+        }
+        if let Some(v) = table_for(Lang::EnUs).get(key) {
+            return v.as_str();
+        }
+        ""
+    }
+
+    pub fn tr_fmt(self, key: &str, args: &[(&str, &str)]) -> String {
+        let mut out = self.tr(key).to_string();
+        for (name, val) in args {
+            let pat = format!("{{{name}}}");
+            out = out.replace(&pat, val);
+        }
+        out
     }
 
     // --- 字幕菜单与状态提示 ---
     pub fn sub_menu_off_item(self) -> &'static str {
-        if self.is_zh() { "关闭字幕 (Off)" } else { "Subtitles Off" }
+        self.tr("sub.menu_off")
     }
 
     pub fn sub_menu_input_item(self) -> &'static str {
-        if self.is_zh() {
-            "输入 / 拖入字幕路径..."
-        } else {
-            "Enter / Drop Subtitle Path..."
-        }
+        self.tr("sub.menu_input")
     }
 
     pub fn sub_menu_title(self, count: usize) -> String {
-        if self.is_zh() {
-            format!("[SUB] 外挂字幕轨道列表 ({count} 项)")
-        } else {
-            format!("[SUB] Subtitle Tracks ({count})")
-        }
+        self.tr_fmt("sub.menu_title", &[("count", &count.to_string())])
     }
 
     pub fn sub_menu_hint(self) -> &'static str {
-        if self.is_zh() {
-            "Up/Down(j/k) 选择  Enter 加载  Esc/S 关闭"
-        } else {
-            "Up/Down(j/k) Select  Enter Load  Esc/S Close"
-        }
+        self.tr("sub.menu_hint")
     }
 
     pub fn sub_loaded_notice(self, name: &str, count: usize) -> String {
-        if self.is_zh() {
-            format!("[SUB] {name} ({count} 条)")
-        } else {
-            format!("[SUB] {name} ({count} cues)")
-        }
+        self.tr_fmt("sub.loaded_notice", &[("name", name), ("count", &count.to_string())])
     }
 
     pub fn sub_disabled_notice(self) -> &'static str {
-        if self.is_zh() { "[SUB] 字幕: 关闭" } else { "[SUB] Subtitles: Off" }
+        self.tr("sub.disabled_notice")
     }
 
     pub fn sub_none_detected(self) -> &'static str {
-        if self.is_zh() {
-            "[SUB] 未检测到同目录 .srt 字幕"
-        } else {
-            "[SUB] No matching .srt subtitle found"
-        }
+        self.tr("sub.none_detected")
     }
 
     pub fn sub_delay_notice(self, secs: f64, ms: i64) -> String {
-        if self.is_zh() {
-            format!("[SUB] 字幕延迟: {secs:+.2}s ({ms:+}ms)")
-        } else {
-            format!("[SUB] Subtitle delay: {secs:+.2}s ({ms:+}ms)")
-        }
+        self.tr_fmt(
+            "sub.delay_notice",
+            &[("secs", &format!("{secs:+.2}")), ("ms", &format!("{ms:+}"))],
+        )
     }
 
     pub fn sub_drop_cancelled(self) -> &'static str {
-        if self.is_zh() {
-            "[SUB] 已取消加载拖入字幕"
-        } else {
-            "[SUB] Cancelled dropped subtitle"
-        }
+        self.tr("sub.drop_cancelled")
     }
 
     pub fn sub_enter_valid_path(self) -> &'static str {
-        if self.is_zh() {
-            "[SUB] 请输入有效的字幕文件路径"
-        } else {
-            "[SUB] Please enter a valid subtitle path"
-        }
+        self.tr("sub.enter_valid_path")
     }
 
     pub fn sub_err_not_found(self, path: &str) -> String {
-        if self.is_zh() {
-            format!("[SUB] 找不到字幕文件: {path}")
-        } else {
-            format!("[SUB] Subtitle file not found: {path}")
-        }
+        self.tr_fmt("sub.err_not_found", &[("path", path)])
     }
 
     pub fn sub_err_unsupported_ext(self) -> &'static str {
-        if self.is_zh() {
-            "[SUB] 当前仅支持 .srt 字幕文件"
-        } else {
-            "[SUB] Only .srt subtitle files are supported"
-        }
+        self.tr("sub.err_unsupported_ext")
     }
 
     pub fn sub_err_not_utf8(self) -> &'static str {
-        if self.is_zh() {
-            "[SUB] 字幕非 UTF-8 编码，暂不支持"
-        } else {
-            "[SUB] Subtitle is not valid UTF-8"
-        }
+        self.tr("sub.err_not_utf8")
     }
 
     pub fn sub_err_read(self, detail: &str) -> String {
-        if self.is_zh() {
-            format!("[SUB] 字幕读取失败: {detail}")
-        } else {
-            format!("[SUB] Failed to read subtitle: {detail}")
-        }
+        self.tr_fmt("sub.err_read", &[("detail", detail)])
     }
 
     // --- 底部输入与确认条 ---
     pub fn osd_sub_path_prompt(self) -> &'static str {
-        if self.is_zh() { "加载字幕路径" } else { "Subtitle path" }
+        self.tr("osd.sub_path_prompt")
     }
 
     pub fn osd_sub_path_hint(self) -> &'static str {
-        if self.is_zh() {
-            "[支持拖入/粘贴 | Enter 确认 / Esc 取消]"
-        } else {
-            "[Drop/Paste | Enter Load / Esc Cancel]"
-        }
+        self.tr("osd.sub_path_hint")
     }
 
     pub fn osd_sub_confirm_prompt(self) -> &'static str {
-        if self.is_zh() { "检测到外挂字幕:" } else { "Subtitle dropped:" }
+        self.tr("osd.sub_confirm_prompt")
     }
 
     pub fn osd_sub_confirm_hint(self) -> &'static str {
-        if self.is_zh() {
-            "[Enter/y 加载 | Esc/n 取消]"
-        } else {
-            "[Enter/y Load | Esc/n Cancel]"
-        }
+        self.tr("osd.sub_confirm_hint")
     }
 
     pub fn osd_goto_prompt(self) -> &'static str {
-        if self.is_zh() { "跳转至时间" } else { "Go to time" }
+        self.tr("osd.goto_prompt")
     }
 
     pub fn osd_goto_meta(self, total: &str) -> String {
-        if self.is_zh() {
-            format!("(MM:SS / HH:MM:SS / 秒, 总长 {total}):")
-        } else {
-            format!("(MM:SS / HH:MM:SS / sec, total {total}):")
-        }
+        self.tr_fmt("osd.goto_meta", &[("total", total)])
     }
 
     pub fn osd_goto_hint(self) -> &'static str {
-        if self.is_zh() {
-            "[Enter 确认 / Esc 取消]"
-        } else {
-            "[Enter Confirm / Esc Cancel]"
-        }
+        self.tr("osd.goto_hint")
     }
 
     // --- OSD 诊断、浮层与杂项 ---
     pub fn osd_muted_tag(self) -> &'static str {
-        if self.is_zh() { "[静音]" } else { "[MUTED]" }
+        self.tr("osd.muted_tag")
     }
 
     pub fn osd_orig_filter(self) -> &'static str {
-        if self.is_zh() { "原画" } else { "Original" }
+        self.tr("osd.orig_filter")
     }
 
     pub fn osd_help_title(self) -> &'static str {
-        if self.is_zh() {
-            "[KEYS] vtplay 快捷键速查 (由 config.toml 动态生成)"
-        } else {
-            "[KEYS] vtplay Keybindings (from config.toml)"
-        }
+        self.tr("osd.help_title")
     }
 
     pub fn osd_help_hint(self) -> &'static str {
-        if self.is_zh() {
-            "按 ? / F1 / Esc 关闭此帮助浮层"
-        } else {
-            "Press ? / F1 / Esc to close help"
-        }
+        self.tr("osd.help_hint")
     }
 
     pub fn lut_menu_title(self, count: usize) -> String {
-        if self.is_zh() {
-            format!("[LUT] 色彩滤镜 / 外部 .cube 列表 ({count} 项)")
-        } else {
-            format!("[LUT] Color Filters / .cube LUTs ({count})")
-        }
+        self.tr_fmt("osd.lut_menu_title", &[("count", &count.to_string())])
     }
 
     pub fn lut_menu_hint(self) -> &'static str {
-        if self.is_zh() {
-            "Up/Down(j/k) 选择  Enter 应用  Esc/C 关闭"
-        } else {
-            "Up/Down(j/k) Select  Enter Apply  Esc/C Close"
-        }
+        self.tr("osd.lut_menu_hint")
     }
 
     pub fn notice_lut_failed(self) -> &'static str {
-        if self.is_zh() {
-            "外部 .cube LUT 加载失败"
-        } else {
-            "Failed to load .cube LUT"
-        }
+        self.tr("notice.lut_failed")
     }
 
     pub fn notice_lut_default_failed(self) -> &'static str {
-        if self.is_zh() {
-            "外部 .cube LUT 加载失败，已使用默认预设"
-        } else {
-            "Failed to load .cube LUT, using default"
-        }
+        self.tr("notice.lut_default_failed")
     }
 
     pub fn notice_invalid_time(self) -> &'static str {
-        if self.is_zh() {
-            "时间格式无效 (示例: 12:34 或 90)"
-        } else {
-            "Invalid time format (e.g. 12:34 or 90)"
-        }
+        self.tr("notice.invalid_time")
     }
 
     pub fn notice_drop_one(self) -> &'static str {
-        if self.is_zh() {
-            "[LIST] 已拖入播放队列 (+1)"
-        } else {
-            "[LIST] Added dropped item to queue (+1)"
-        }
+        self.tr("notice.drop_one")
     }
 
     pub fn notice_drop_many(self) -> &'static str {
-        if self.is_zh() {
-            "[LIST] 已批量拖入播放队列"
-        } else {
-            "[LIST] Added dropped items to queue"
-        }
+        self.tr("notice.drop_many")
     }
 
     pub fn notice_playlist_toggled(self, visible: bool) -> &'static str {
-        match (visible, self.is_zh()) {
-            (true, true) => "[LIST] 播放列表已打开",
-            (false, true) => "[LIST] 播放列表已关闭",
-            (true, false) => "[LIST] Playlist opened",
-            (false, false) => "[LIST] Playlist closed",
+        if visible {
+            self.tr("notice.playlist_opened")
+        } else {
+            self.tr("notice.playlist_closed")
         }
     }
 
     pub fn notice_rotation(self, label: &str) -> String {
-        if self.is_zh() {
-            format!("[ROT] 方向: {label}")
-        } else {
-            format!("[ROT] Orientation: {label}")
-        }
+        self.tr_fmt("notice.rotation", &[("label", label)])
     }
 
     pub fn notice_ab_need_b_gt_a(self) -> &'static str {
-        if self.is_zh() {
-            "[!] B 点时间需大于 A 点"
-        } else {
-            "[!] Point B must be after Point A"
-        }
+        self.tr("notice.ab_need_b_gt_a")
     }
 
     // --- 播放列表侧边栏 ---
     pub fn pl_tab_queue(self) -> &'static str {
-        if self.is_zh() { "1.列表" } else { "1.Queue" }
+        self.tr("pl.tab_queue")
     }
 
     pub fn pl_tab_history(self) -> &'static str {
-        if self.is_zh() { "2.历史" } else { "2.History" }
+        self.tr("pl.tab_history")
     }
 
     pub fn pl_tab_favorites(self) -> &'static str {
-        if self.is_zh() { "3.收藏" } else { "3.Favs" }
+        self.tr("pl.tab_favorites")
     }
 
     pub fn pl_fav_badge(self, is_fav: bool) -> &'static str {
-        match (is_fav, self.is_zh()) {
-            (true, true) => "*已收藏",
-            (false, true) => "-收藏(f)",
-            (true, false) => "*Fav",
-            (false, false) => "-Fav(f)",
+        if is_fav {
+            self.tr("pl.fav_active")
+        } else {
+            self.tr("pl.fav_inactive")
         }
     }
 
     pub fn pl_empty_queue(self) -> &'static str {
-        if self.is_zh() { " (当前列表为空)" } else { " (Queue is empty)" }
+        self.tr("pl.empty_queue")
     }
 
     pub fn pl_empty_history(self) -> &'static str {
-        if self.is_zh() { " (暂无历史记录)" } else { " (No history)" }
+        self.tr("pl.empty_history")
     }
 
     pub fn pl_empty_favs(self) -> &'static str {
-        if self.is_zh() {
-            " (按 f 收藏当前视频)"
-        } else {
-            " (Press f to favorite)"
-        }
+        self.tr("pl.empty_favs")
     }
 
     pub fn pl_help_line1(self) -> &'static str {
-        if self.is_zh() {
-            " Shift+Up/Dn/jk:选  Shift+L/R/1-3:栏"
-        } else {
-            " Shift+Up/Dn/jk:Nav  Shift+L/R/1-3:Tab"
-        }
+        self.tr("pl.help_line1")
     }
 
     pub fn pl_help_line2(self) -> &'static str {
-        if self.is_zh() {
-            " Enter:播  Del:删  a:连播  f:藏  p:关"
-        } else {
-            " Enter:Play Del:Del a:Loop f:Fav p:Hide"
-        }
+        self.tr("pl.help_line2")
     }
 
     // --- 启动器界面 ---
     pub fn launcher_subtitle(self) -> &'static str {
-        if self.is_zh() {
-            "终端媒体播放器"
-        } else {
-            "Terminal Media Player"
-        }
+        self.tr("launcher.subtitle")
     }
 
     pub fn launcher_main_menu_title(self) -> &'static str {
-        if self.is_zh() { "主菜单" } else { "Main Menu" }
+        self.tr("launcher.main_menu_title")
     }
 
     pub fn launcher_main_options(self) -> [(&'static str, &'static str); 5] {
-        if self.is_zh() {
-            [
-                ("[1] 播放网络流媒体", "HTTP / HTTPS / RTSP / RTMP 直链"),
-                ("[2] 浏览本地媒体文件", "目录选片与待播队列管理"),
-                ("[3] 最近播放历史记录", "断点续播与历史管理"),
-                ("[4] 播放器设置与配置", "连播 / 渲染模式 / 音量 / config.toml"),
-                ("[5] 退出播放器", "退出 vtplay"),
-            ]
-        } else {
-            [
-                ("[1] Play Network Stream", "HTTP / HTTPS / RTSP / RTMP URL"),
-                ("[2] Browse Local Media", "Directory browser & queue"),
-                ("[3] Playback History", "Resume & history management"),
-                ("[4] Settings & Config", "Loop / Render / Volume / config.toml"),
-                ("[5] Quit", "Exit vtplay"),
-            ]
-        }
+        [
+            (self.tr("launcher.opt1_title"), self.tr("launcher.opt1_desc")),
+            (self.tr("launcher.opt2_title"), self.tr("launcher.opt2_desc")),
+            (self.tr("launcher.opt3_title"), self.tr("launcher.opt3_desc")),
+            (self.tr("launcher.opt4_title"), self.tr("launcher.opt4_desc")),
+            (self.tr("launcher.opt5_title"), self.tr("launcher.opt5_desc")),
+        ]
     }
 
     pub fn launcher_on_off(self, on: bool) -> &'static str {
-        match (on, self.is_zh()) {
-            (true, true) => "开启",
-            (false, true) => "关闭",
-            (true, false) => "On",
-            (false, false) => "Off",
+        if on {
+            self.tr("launcher.on")
+        } else {
+            self.tr("launcher.off")
         }
     }
 
     pub fn launcher_main_footer_loop(self) -> &'static str {
-        if self.is_zh() { "[a] 连播: " } else { "[a] Loop: " }
+        self.tr("launcher.footer_loop")
     }
 
     pub fn launcher_main_footer_scan(self) -> &'static str {
-        if self.is_zh() {
-            "   [s] 自动扫同目录: "
-        } else {
-            "   [s] Auto-scan dir: "
-        }
+        self.tr("launcher.footer_scan")
     }
 
     pub fn launcher_main_footer_keys(self) -> &'static str {
-        if self.is_zh() {
-            "[↑/↓ j/k] 选择   [Enter] 确认   [1-5] 直达   [q/Esc] 退出"
-        } else {
-            "[↑/↓ j/k] Select   [Enter] Open   [1-5] Jump   [q/Esc] Quit"
-        }
+        self.tr("launcher.footer_keys")
     }
 
     pub fn launcher_net_title(self) -> &'static str {
-        if self.is_zh() {
-            "播放网络流媒体"
-        } else {
-            "Play Network Stream"
-        }
+        self.tr("launcher.net_title")
     }
 
     pub fn launcher_net_prompt(self) -> &'static str {
-        if self.is_zh() {
-            "支持 HTTP / HTTPS / RTSP / RTMP 直链，按 Enter 开播："
-        } else {
-            "Enter HTTP / HTTPS / RTSP / RTMP URL and press Enter:"
-        }
+        self.tr("launcher.net_prompt")
     }
 
     pub fn launcher_net_err_prefix(self) -> &'static str {
-        if self.is_zh() { "错误: " } else { "Error: " }
+        self.tr("launcher.net_err_prefix")
     }
 
     pub fn launcher_net_keys(self) -> &'static str {
-        if self.is_zh() {
-            "[Enter] 确认播放   [Ctrl+U] 清空   [Esc] 返回主菜单"
-        } else {
-            "[Enter] Play   [Ctrl+U] Clear   [Esc] Back"
-        }
+        self.tr("launcher.net_keys")
     }
 
     pub fn launcher_browser_header(self) -> &'static str {
-        if self.is_zh() {
-            "本地媒体浏览器  "
-        } else {
-            "Local Media Browser  "
-        }
+        self.tr("launcher.browser_header")
     }
 
     pub fn launcher_browser_path(self) -> &'static str {
-        if self.is_zh() { "路径: " } else { "Path: " }
+        self.tr("launcher.browser_path")
     }
 
     pub fn launcher_browser_files_title(self) -> &'static str {
-        if self.is_zh() { "文件列表" } else { "Files" }
+        self.tr("launcher.browser_files_title")
     }
 
     pub fn launcher_browser_empty(self) -> &'static str {
-        if self.is_zh() {
-            " (当前目录无支持的媒体文件)"
-        } else {
-            " (No supported media files in directory)"
-        }
+        self.tr("launcher.browser_empty")
     }
 
     pub fn launcher_browser_keys(self) -> &'static str {
-        if self.is_zh() {
-            "[↑/↓] 移动  [Space/+] 加入队列  [-/d/Del] 移出  [a] 整目录加入  [c] 清空  [Enter/p] 播放  [Backspace/←] 上级  [Esc] 返回"
-        } else {
-            "[↑/↓] Move  [Space/+] Add  [-/d/Del] Remove  [a] Add Dir  [c] Clear  [Enter/p] Play  [Backspace/←] Up  [Esc] Back"
-        }
+        self.tr("launcher.browser_keys")
     }
 
     pub fn launcher_queue_title(self, count: usize) -> String {
-        if self.is_zh() {
-            format!("待播队列 ({count})")
-        } else {
-            format!("Queue ({count})")
-        }
+        self.tr_fmt("launcher.queue_title", &[("count", &count.to_string())])
     }
 
     pub fn launcher_queue_empty(self) -> &'static str {
-        if self.is_zh() {
-            " (按 Space 或 + 加入文件)"
-        } else {
-            " (Press Space or + to add)"
-        }
+        self.tr("launcher.queue_empty")
     }
 
     pub fn launcher_queue_keys(self) -> &'static str {
-        if self.is_zh() {
-            " [+ 加入] [- 移出] [c 清空] [▶ Enter]"
-        } else {
-            " [+ Add] [- Del] [c Clear] [▶ Enter]"
-        }
+        self.tr("launcher.queue_keys")
     }
 
     pub fn launcher_history_header(self) -> &'static str {
-        if self.is_zh() {
-            "最近播放历史记录  "
-        } else {
-            "Playback History  "
-        }
+        self.tr("launcher.history_header")
     }
 
     pub fn launcher_history_hint(self) -> &'static str {
-        if self.is_zh() {
-            "(按 Enter 断点续播)"
-        } else {
-            "(Press Enter to resume)"
-        }
+        self.tr("launcher.history_hint")
     }
 
     pub fn launcher_history_title(self) -> &'static str {
-        if self.is_zh() { "历史记录" } else { "History" }
+        self.tr("launcher.history_title")
     }
 
     pub fn launcher_history_empty(self) -> &'static str {
-        if self.is_zh() {
-            " (暂无播放历史记录)"
-        } else {
-            " (No playback history)"
-        }
+        self.tr("launcher.history_empty")
     }
 
     pub fn launcher_history_keys(self) -> &'static str {
-        if self.is_zh() {
-            "[Enter] 断点续播   [d] 删除此项   [c] 清空历史   [Esc] 返回主菜单"
-        } else {
-            "[Enter] Resume   [d] Delete   [c] Clear All   [Esc] Back"
-        }
+        self.tr("launcher.history_keys")
     }
 
     pub fn launcher_settings_header(self) -> &'static str {
-        if self.is_zh() {
-            "播放器设置  "
-        } else {
-            "Player Settings  "
-        }
+        self.tr("launcher.settings_header")
     }
 
     pub fn launcher_settings_title(self) -> &'static str {
-        if self.is_zh() {
-            "config.toml 设置"
-        } else {
-            "config.toml Settings"
-        }
+        self.tr("launcher.settings_title")
     }
 
     pub fn launcher_settings_saved(self) -> &'static str {
-        if self.is_zh() {
-            "已保存至 config.toml（键位自定义可直接编辑 [keys] 段）"
-        } else {
-            "Saved to config.toml (edit [keys] section for keybindings)"
-        }
+        self.tr("launcher.settings_saved")
     }
 
     pub fn launcher_settings_keys(self) -> &'static str {
-        if self.is_zh() {
-            "[↑/↓] 选择   [Enter/Space/←/→] 切换与保存   [Esc] 返回主菜单"
-        } else {
-            "[↑/↓] Select   [Enter/Space/←/→] Toggle & Save   [Esc] Back"
-        }
+        self.tr("launcher.settings_keys")
     }
 
     pub fn launcher_settings_labels(self) -> [&'static str; 14] {
-        if self.is_zh() {
-            [
-                "列表循环模式",
-                "单播自动扫同目录",
-                "默认视频渲染模式",
-                "硬件解码 (--hwdec)",
-                "网络前向缓存 (←/→)",
-                "视频回看缓存 (←/→)",
-                "默认启动音量 (←/→)",
-                "倍速步进 (←/→)",
-                "OSD 像素字号 (←/→)",
-                "OSD 气泡位置",
-                "快进显示底部进度条",
-                "气泡显示百分比",
-                "界面语言 (←/→)",
-                "保存配置到 config.toml",
-            ]
-        } else {
-            [
-                "Playlist Loop Mode",
-                "Auto-scan Same Dir",
-                "Default Render Mode",
-                "Hardware Decode (--hwdec)",
-                "Forward Cache (←/→)",
-                "Back Cache (←/→)",
-                "Default Volume (←/→)",
-                "Speed Step (←/→)",
-                "OSD Font Size (←/→)",
-                "OSD Position",
-                "Show Bar on Seek",
-                "Show Seek Percent",
-                "UI Language (←/→)",
-                "Save to config.toml",
-            ]
-        }
+        [
+            self.tr("launcher.set_loop"),
+            self.tr("launcher.set_scan"),
+            self.tr("launcher.set_mode"),
+            self.tr("launcher.set_hwdec"),
+            self.tr("launcher.set_cache"),
+            self.tr("launcher.set_back_cache"),
+            self.tr("launcher.set_volume"),
+            self.tr("launcher.set_speed_step"),
+            self.tr("launcher.set_osd_font_size"),
+            self.tr("launcher.set_osd_pos"),
+            self.tr("launcher.set_osd_bar"),
+            self.tr("launcher.set_osd_pct"),
+            self.tr("launcher.set_lang"),
+            self.tr("launcher.set_save"),
+        ]
     }
 
     pub fn launcher_save_hint(self) -> &'static str {
-        if self.is_zh() {
-            "按 Enter 写入"
-        } else {
-            "Press Enter to save"
-        }
+        self.tr("launcher.save_hint")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
+    fn extract_placeholders(s: &str) -> BTreeSet<String> {
+        let mut set = BTreeSet::new();
+        let mut rest = s;
+        while let Some(start) = rest.find('{') {
+            if let Some(end) = rest[start + 1..].find('}') {
+                set.insert(rest[start + 1..start + 1 + end].to_string());
+                rest = &rest[start + 1 + end + 1..];
+            } else {
+                break;
+            }
+        }
+        set
+    }
 
     #[test]
     fn test_locale_detection_and_mode_parsing() {
@@ -687,6 +529,22 @@ mod tests {
         assert_eq!(LanguageMode::from_str("zh-cn"), Some(LanguageMode::ZhCn));
         assert_eq!(LanguageMode::from_str("en"), Some(LanguageMode::EnUs));
         assert_eq!(LanguageMode::from_str("unknown"), None);
+    }
+
+    #[test]
+    fn test_cfg_keys_and_placeholders_match_100_percent() {
+        let zh = parse_cfg(ZH_CN_CFG);
+        let en = parse_cfg(EN_US_CFG);
+
+        let zh_keys: BTreeSet<&String> = zh.keys().collect();
+        let en_keys: BTreeSet<&String> = en.keys().collect();
+        assert_eq!(zh_keys, en_keys, "zh-CN.cfg and en-US.cfg keys must match");
+
+        for key in zh_keys {
+            let zp = extract_placeholders(&zh[key]);
+            let ep = extract_placeholders(&en[key]);
+            assert_eq!(zp, ep, "placeholders mismatch for key `{key}`");
+        }
     }
 
     #[test]

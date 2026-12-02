@@ -325,15 +325,11 @@ impl PlaylistState {
             .favorites_cache
             .iter()
             .any(|f| f.url_or_path == current_url);
-        let auto_badge = match (settings.loop_mode, i18n.is_zh()) {
-            (LoopMode::StopAtEnd, true) => format!("{C_TEXT_MUTED}播完停止"),
-            (LoopMode::Sequential, true) => format!("{C_GREEN}顺序连播"),
-            (LoopMode::LoopPlaylist, true) => format!("{C_CYAN}列表循环"),
-            (LoopMode::LoopSingle, true) => format!("{C_YELLOW}单曲循环"),
-            (LoopMode::StopAtEnd, false) => format!("{C_TEXT_MUTED}Stop at end"),
-            (LoopMode::Sequential, false) => format!("{C_GREEN}Sequential"),
-            (LoopMode::LoopPlaylist, false) => format!("{C_CYAN}Loop All"),
-            (LoopMode::LoopSingle, false) => format!("{C_YELLOW}Loop One"),
+        let auto_badge = match settings.loop_mode {
+            LoopMode::StopAtEnd => format!("{C_TEXT_MUTED}{}", i18n.tr("pl.loop_stop")),
+            LoopMode::Sequential => format!("{C_GREEN}{}", i18n.tr("pl.loop_seq")),
+            LoopMode::LoopPlaylist => format!("{C_CYAN}{}", i18n.tr("pl.loop_all")),
+            LoopMode::LoopSingle => format!("{C_YELLOW}{}", i18n.tr("pl.loop_one")),
         };
         let fav_color = if is_cur_fav { C_YELLOW } else { C_TEXT_MUTED };
         let fav_badge = format!("{fav_color}{}", i18n.pl_fav_badge(is_cur_fav));

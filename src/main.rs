@@ -20,9 +20,8 @@ use tui::{AppSettings, Launcher, PlaylistEntry, scan_dir_videos};
 
 fn main() {
     let mut cmd = Config::command();
-    if Lang::from_env() == Lang::EnUs {
-        cmd = cmd.about("Terminal video player powered by FFmpeg (Kitty / Sixel / Unicode)");
-    }
+    let cli_i18n = i18n::I18n(Lang::from_env());
+    cmd = cmd.about(cli_i18n.tr("app.cli_about"));
     let matches = cmd.get_matches();
     let config = Config::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
