@@ -142,14 +142,14 @@ impl LanguageMode {
 pub struct I18n(pub Lang);
 
 impl I18n {
-    pub fn tr(self, key: &str) -> &'static str {
+    pub fn tr<'a>(self, key: &'a str) -> &'a str {
         if let Some(v) = table_for(self.0).get(key) {
             return v.as_str();
         }
         if let Some(v) = table_for(Lang::EnUs).get(key) {
             return v.as_str();
         }
-        ""
+        key
     }
 
     pub fn tr_fmt(self, key: &str, args: &[(&str, &str)]) -> String {
@@ -545,6 +545,51 @@ mod tests {
             let ep = extract_placeholders(&en[key]);
             assert_eq!(zp, ep, "placeholders mismatch for key `{key}`");
         }
+    }
+
+    #[test]
+    fn test_all_code_keys_exist_in_cfg() {
+        fn collect_rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_rs_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let en = parse_cfg(EN_US_CFG);
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files);
+        assert!(!files.is_empty());
+
+        let mut checked = 0usize;
+        for file in files {
+            let content = std::fs::read_to_string(&file).unwrap();
+            for marker in [".tr(\"", ".tr_fmt(\""] {
+                let mut rest = content.as_str();
+                while let Some(pos) = rest.find(marker) {
+                    let after = &rest[pos + marker.len()..];
+                    if let Some(end) = after.find('"') {
+                        let key = &after[..end];
+                        assert!(
+                            en.contains_key(key),
+                            "missing i18n key `{key}` referenced in {}",
+                            file.display()
+                        );
+                        checked += 1;
+                    }
+                    rest = after;
+                }
+            }
+        }
+        assert!(checked > 50);
     }
 
     #[test]

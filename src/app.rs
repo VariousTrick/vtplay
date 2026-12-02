@@ -206,12 +206,12 @@ impl App {
                 self.render_engine.set_mode(RenderMode::Sixel);
                 self.osd_state.mode = RenderMode::Sixel;
                 self.osd_state
-                    .trigger_notice("当前终端不支持 Kitty 协议，已自动切换为 Sixel");
+                    .trigger_notice(self.i18n().tr("notice.fallback_kitty_to_sixel"));
             } else {
                 self.render_engine.set_mode(RenderMode::HalfBlock);
                 self.osd_state.mode = RenderMode::HalfBlock;
                 self.osd_state
-                    .trigger_notice("当前终端不支持 Kitty 协议，已自动回退为 HalfBlock 半块");
+                    .trigger_notice(self.i18n().tr("notice.fallback_kitty_to_half"));
             }
         } else if self.render_engine.current_mode() == RenderMode::Sixel
             && !self.render_engine.probe_sixel(&mut out_writer)
@@ -219,7 +219,7 @@ impl App {
             self.render_engine.set_mode(RenderMode::HalfBlock);
             self.osd_state.mode = RenderMode::HalfBlock;
             self.osd_state
-                .trigger_notice("当前终端不支持 Sixel，已自动回退为 HalfBlock 半块");
+                .trigger_notice(self.i18n().tr("notice.fallback_sixel_to_half"));
         }
         let mut last_result = (0.0, 0.0);
 
@@ -252,8 +252,10 @@ impl App {
                         log::warn!("播放条目失败 ({}): {}", current_entry.url_or_path, err);
                         if let Some((_, next_entry)) = self.playlist.step_track(1) {
                             if next_entry.url_or_path != current_entry.url_or_path {
-                                self.osd_state
-                                    .trigger_notice(format!("[!] 跳过无法播放的文件: {err}"));
+                                let msg = self
+                                    .i18n()
+                                    .tr_fmt("notice.skip_unplayable", &[("err", &err.to_string())]);
+                                self.osd_state.trigger_notice(msg);
                                 current_entry = next_entry;
                                 continue;
                             }
@@ -1412,9 +1414,9 @@ impl App {
                     let added = FavoritesManager::toggle(&target_url, target_title.as_deref());
                     self.playlist.refresh_caches();
                     self.osd_state.trigger_notice(if added {
-                        "* 已加入收藏夹"
+                        self.i18n().tr("notice.fav_added")
                     } else {
-                        "- 已移出收藏夹"
+                        self.i18n().tr("notice.fav_removed")
                     });
                 }
                 PlayerAction::ToggleAutoNext => {
@@ -1422,10 +1424,10 @@ impl App {
                     self.settings.auto_next = self.settings.loop_mode != LoopMode::StopAtEnd;
                     let _ = self.settings.save();
                     let msg = match self.settings.loop_mode {
-                        LoopMode::StopAtEnd => "[STOP] 列表模式: 播完停止",
-                        LoopMode::Sequential => "[SEQ] 列表模式: 顺序连播",
-                        LoopMode::LoopPlaylist => "[LOOP] 列表模式: 列表循环",
-                        LoopMode::LoopSingle => "[1] 列表模式: 单曲循环",
+                        LoopMode::StopAtEnd => self.i18n().tr("notice.loop_mode_stop"),
+                        LoopMode::Sequential => self.i18n().tr("notice.loop_mode_seq"),
+                        LoopMode::LoopPlaylist => self.i18n().tr("notice.loop_mode_all"),
+                        LoopMode::LoopSingle => self.i18n().tr("notice.loop_mode_one"),
                     };
                     self.osd_state.trigger_notice(msg);
                 }
@@ -1434,7 +1436,7 @@ impl App {
                         self.pending_switch = Some(entry);
                         return Ok(false);
                     } else {
-                        self.osd_state.trigger_notice("已是列表最后一集");
+                        self.osd_state.trigger_notice(self.i18n().tr("notice.last_track"));
                     }
                 }
                 PlayerAction::PrevTrack => {
@@ -1442,7 +1444,7 @@ impl App {
                         self.pending_switch = Some(entry);
                         return Ok(false);
                     } else {
-                        self.osd_state.trigger_notice("已是列表第一集");
+                        self.osd_state.trigger_notice(self.i18n().tr("notice.first_track"));
                     }
                 }
                 PlayerAction::TogglePause => {
@@ -1477,14 +1479,18 @@ impl App {
                     };
                     pipeline.switch_hwdec(next_mode, cur_pts, self.current_seek_gen);
                     let notice = match (next_mode, self.config.cli_hwdec_override, saved_ok) {
-                        (crate::config::HwdecMode::No, false, true) => "解码切换: S/W (已记住偏好)",
-                        (crate::config::HwdecMode::No, false, false) => {
-                            "解码切换: S/W (保存配置失败，仅本次生效)"
+                        (crate::config::HwdecMode::No, false, true) => {
+                            self.i18n().tr("notice.hwdec_sw_saved")
                         }
-                        (crate::config::HwdecMode::No, true, _) => "解码切换: S/W (仅本次临时生效)",
-                        (_, false, true) => "解码切换: H/W 自动 (已记住偏好)",
-                        (_, false, false) => "解码切换: H/W 自动 (保存配置失败，仅本次生效)",
-                        (_, true, _) => "解码切换: H/W 自动 (仅本次临时生效)",
+                        (crate::config::HwdecMode::No, false, false) => {
+                            self.i18n().tr("notice.hwdec_sw_save_err")
+                        }
+                        (crate::config::HwdecMode::No, true, _) => {
+                            self.i18n().tr("notice.hwdec_sw_temp")
+                        }
+                        (_, false, true) => self.i18n().tr("notice.hwdec_hw_saved"),
+                        (_, false, false) => self.i18n().tr("notice.hwdec_hw_save_err"),
+                        (_, true, _) => self.i18n().tr("notice.hwdec_hw_temp"),
                     };
                     self.osd_state.trigger_notice(notice);
                 }
@@ -1617,8 +1623,8 @@ impl App {
                     } else {
                         Some(tf.label())
                     };
-                    self.osd_state
-                        .trigger_notice(format!("[FLIP-H] 方向: {}", tf.label()));
+                    let msg = self.i18n().tr_fmt("notice.flip_h", &[("label", &tf.label())]);
+                    self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::ToggleFlipV => {
                     let tf = self.render_engine.toggle_flip_v();
@@ -1628,8 +1634,8 @@ impl App {
                     } else {
                         Some(tf.label())
                     };
-                    self.osd_state
-                        .trigger_notice(format!("[FLIP-V] 方向: {}", tf.label()));
+                    let msg = self.i18n().tr_fmt("notice.flip_v", &[("label", &tf.label())]);
+                    self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::ToggleOsd => {
                     self.osd_state.toggle_stats();
@@ -1669,8 +1675,7 @@ impl App {
                     self.ab_loop_b = None;
                     self.osd_state.ab_loop = (None, None);
                     self.needs_paused_redraw = true;
-                    self.osd_state
-                        .trigger_notice("[RESET] 已重置: 1.0x 原速 / 原画 / 默认方向 / 无循环");
+                    self.osd_state.trigger_notice(self.i18n().tr("notice.reset"));
                 }
                 PlayerAction::GotoTime => {
                     self.osd_state.goto_input = Some(String::new());

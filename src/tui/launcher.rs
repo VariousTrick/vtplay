@@ -199,7 +199,9 @@ impl Launcher {
                 KeyCode::Enter => {
                     let trimmed = input.trim();
                     if trimmed.is_empty() {
-                        *err_msg = Some("请输入有效的媒体流 URL 或文件路径".into());
+                        let msg = crate::i18n::I18n(self.settings.language.resolve())
+                            .tr("launcher.net_invalid_input");
+                        *err_msg = Some(msg.into());
                     } else {
                         return Ok(KeyOutcome::Launch(LaunchTarget::single(
                             trimmed.to_string(),
