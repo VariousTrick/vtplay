@@ -758,16 +758,20 @@ impl OsdState {
         let default_toast =
             ColorTheme::parse_hex_rgb(&self.colors.toast).unwrap_or([230, 235, 245]);
         let text = match kind {
-            OsdPopupKind::Seek { delta_secs } => {
+            OsdPopupKind::Seek { .. } => {
                 let cur = format_duration(self.current_secs);
-                let sign = if delta_secs >= 0 { ">> +" } else { "<< " };
-                if self.osd_seek_percent && self.total_secs > 0.0 {
-                    let pct = ((self.current_secs / self.total_secs) * 100.0)
-                        .clamp(0.0, 100.0)
-                        .round() as u32;
-                    format!("{sign}{delta_secs}s  {cur} ({pct}%)")
+                if self.total_secs > 0.0 {
+                    let tot = format_duration(self.total_secs);
+                    if self.osd_seek_percent {
+                        let pct = ((self.current_secs / self.total_secs) * 100.0)
+                            .clamp(0.0, 100.0)
+                            .round() as u32;
+                        format!("{cur} / {tot} ({pct}%)")
+                    } else {
+                        format!("{cur} / {tot}")
+                    }
                 } else {
-                    format!("{sign}{delta_secs}s  {cur}")
+                    cur
                 }
             }
             OsdPopupKind::Volume { delta } => {
@@ -1030,11 +1034,12 @@ mod tests {
         // 1. 静默状态应当返回 None
         assert!(state.render(100, 30).is_none());
 
-        // 2. 快进触发
+        // 2. 快进触发（对齐 mpv 极简格式: 当前时间 / 总时间 (百分比%)）
         state.trigger_seek(10);
         let seek_hud = state.render(100, 30).expect("Seek HUD should render");
-        assert!(seek_hud.contains(">> +10s"));
         assert!(seek_hud.contains("12:34"));
+        assert!(seek_hud.contains("02:12:34"));
+        assert!(seek_hud.contains("%)"));
         assert!(state.is_visible);
 
         // 3. 音量调节触发（右上角 Toast 独立显示，不抢占底部）

@@ -74,7 +74,7 @@ font = ""                      # 自定义字体路径或字体名（留空走�
 font_size = 28.0               # Kitty 模式下气泡像素字号 (14.0 ~ 64.0)
 position = "top-left"          # 气泡位置: "top-left" / "top-right"
 bar = true                     # 快进时是否同步显示底部进度条 (false 时快进不弹底栏)
-seek_percent = true            # 跳转气泡是否同时显示百分比 (如 ▶▶ +5s  00:12 (24%))
+seek_percent = true            # 跳转气泡是否同时显示百分比 (如 00:12 / 05:00 (4%))
 
 [colors]
 toast = "#e6ebf5"              # 气泡文字默认白色

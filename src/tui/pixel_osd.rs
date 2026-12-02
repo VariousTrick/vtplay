@@ -44,17 +44,26 @@ impl OsdPosition {
     }
 }
 
-const FONT_CANDIDATES: &[&str] = &[
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+const LATIN_FONT_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/noto/NotoSans-Medium.ttf",
     "/usr/share/fonts/noto/NotoSans-Regular.ttf",
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
     "/usr/share/fonts/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
 ];
 
+const CJK_FONT_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+];
+
 pub struct PixelFontRenderer {
-    font: Option<Font>,
+    font_spec: String,
+    primary_font: Option<Font>,
+    primary_attempted: bool,
+    cjk_font: Option<Font>,
+    cjk_attempted: bool,
     b64_buf: Vec<u8>,
 }
 
@@ -69,20 +78,40 @@ impl PixelFontRenderer {
         Self::with_font("")
     }
 
+    /// 仅记录字体配置，延迟到首次 Kitty 气泡渲染时再按需加载，保证启动 0 字体 IO 开销
     pub fn with_font(font_spec: &str) -> Self {
-        let font = load_custom_or_system_font(font_spec);
         Self {
-            font,
+            font_spec: font_spec.trim().to_string(),
+            primary_font: None,
+            primary_attempted: false,
+            cjk_font: None,
+            cjk_attempted: false,
             b64_buf: Vec::with_capacity(64 * 1024),
         }
     }
 
-    #[allow(dead_code)]
-    pub fn is_available(&self) -> bool {
-        self.font.is_some()
+    fn ensure_primary(&mut self) -> Option<&Font> {
+        if !self.primary_attempted {
+            self.primary_attempted = true;
+            self.primary_font = load_primary_font(&self.font_spec);
+        }
+        self.primary_font.as_ref()
     }
 
-    /// 将文本光栅化为透明底带柔和黑描边的 RGBA 像素图，并编码为 Kitty 图形协议序列
+    fn ensure_cjk(&mut self) -> Option<&Font> {
+        if !self.cjk_attempted {
+            self.cjk_attempted = true;
+            self.cjk_font = load_cjk_fallback_font();
+        }
+        self.cjk_font.as_ref()
+    }
+
+    #[allow(dead_code)]
+    pub fn is_available(&mut self) -> bool {
+        self.ensure_primary().is_some()
+    }
+
+    /// 将文本光栅化为 1:1 网格像素对齐的透明底黑描边 RGBA 图像，并编码为 Kitty 图形协议序列
     #[allow(clippy::too_many_arguments)]
     pub fn render_toast_kitty(
         &mut self,
@@ -94,18 +123,38 @@ impl PixelFontRenderer {
         avail_w: u16,
         cell_px: (u16, u16),
     ) -> Option<String> {
-        let font = self.font.as_ref()?;
+        if self.ensure_primary().is_none() {
+            return None;
+        }
+        let needs_cjk = {
+            let primary = self.primary_font.as_ref()?;
+            text.chars()
+                .any(|ch| !ch.is_ascii() && primary.lookup_glyph_index(ch) == 0)
+        };
+        if needs_cjk {
+            let _ = self.ensure_cjk();
+        }
+
+        let primary = self.primary_font.as_ref()?;
+        let cjk = self.cjk_font.as_ref();
         let px_size = font_size.clamp(14.0, 64.0);
         let pad_x = 10i32;
         let pad_y = 6i32;
 
-        // 1. 先量测总宽高与每个字形度量
+        // 1. 先量测总宽高与每个字形度量（西文优先用主字体，缺字时自动回退 CJK 字体）
         let mut glyphs = Vec::with_capacity(text.chars().count());
         let mut cursor_x = 0i32;
         let mut max_ascent = (px_size * 0.85) as i32;
         let mut max_descent = (px_size * 0.25) as i32;
 
         for ch in text.chars() {
+            let font = if primary.lookup_glyph_index(ch) != 0 {
+                primary
+            } else if let Some(fallback) = cjk {
+                fallback
+            } else {
+                primary
+            };
             let (metrics, bitmap) = font.rasterize(ch, px_size);
             let advance = (metrics.advance_width.ceil() as i32).max(1);
             let top = metrics.ymin + metrics.height as i32;
@@ -119,13 +168,23 @@ impl PixelFontRenderer {
             cursor_x += advance;
         }
 
-        let img_w = (cursor_x + pad_x * 2 + 4).max(16) as usize;
-        let img_h = (max_ascent + max_descent + pad_y * 2 + 4).max(16) as usize;
+        let content_w = (cursor_x + pad_x * 2 + 4).max(16) as usize;
+        let content_h = (max_ascent + max_descent + pad_y * 2 + 4).max(16) as usize;
+
+        // 2. 将画布尺寸严格对齐到整格终端像素 (cols*cw x rows*ch)，确保 Kitty/Ghostty 1:1 无拉伸锐利显示
+        let cw = cell_px.0.max(6) as usize;
+        let ch = cell_px.1.max(12) as usize;
+        let cols = ((content_w + cw - 1) / cw)
+            .max(1)
+            .min(avail_w.saturating_sub(2) as usize) as u16;
+        let rows = ((content_h + ch - 1) / ch).max(1).min(6) as u16;
+        let img_w = (cols as usize * cw).max(content_w);
+        let img_h = (rows as usize * ch).max(content_h);
         let baseline_y = pad_y + max_ascent;
 
         let mut rgba = vec![0u8; img_w * img_h * 4];
 
-        // 2. 先绘制柔和暗色描边/阴影（保证亮色视频背景下依然清晰，无需任何黑框底色）
+        // 3. 绘制 8 邻域均匀黑描边（保证任意亮暗背景下均清晰锐利）
         for (gx, metrics, bitmap) in &glyphs {
             if metrics.width == 0 || metrics.height == 0 {
                 continue;
@@ -137,15 +196,24 @@ impl PixelFontRenderer {
                     if cov == 0 {
                         continue;
                     }
-                    let shadow_a = ((cov as u16 * 210) / 255) as u8;
-                    for (ox, oy) in [(1, 1), (0, 1), (1, 0), (-1, 0), (0, -1)] {
+                    let shadow_a = ((cov as u16 * 230) / 255) as u8;
+                    for (ox, oy) in [
+                        (-1, -1),
+                        (0, -1),
+                        (1, -1),
+                        (-1, 0),
+                        (1, 0),
+                        (-1, 1),
+                        (0, 1),
+                        (1, 1),
+                    ] {
                         blend_px(
                             &mut rgba,
                             img_w,
                             img_h,
                             base_x + dx as i32 + ox,
                             base_y + dy as i32 + oy,
-                            [8, 10, 14],
+                            [6, 8, 12],
                             shadow_a,
                         );
                     }
@@ -153,7 +221,7 @@ impl PixelFontRenderer {
             }
         }
 
-        // 3. 叠加前景矢量字形
+        // 4. 叠加前景矢量字形
         for (gx, metrics, bitmap) in &glyphs {
             if metrics.width == 0 || metrics.height == 0 {
                 continue;
@@ -178,13 +246,6 @@ impl PixelFontRenderer {
             }
         }
 
-        // 4. 计算在视频区左上角或右上角占用的终端网格位置
-        let cw = cell_px.0.max(6) as usize;
-        let ch = cell_px.1.max(12) as usize;
-        let cols = ((img_w + cw - 1) / cw)
-            .max(1)
-            .min(avail_w.saturating_sub(2) as usize) as u16;
-        let rows = ((img_h + ch - 1) / ch).max(1).min(6) as u16;
         let start_col = match position {
             OsdPosition::TopLeft => 2,
             OsdPosition::TopRight => avail_w.saturating_sub(cols + 1).max(1),
@@ -221,43 +282,68 @@ impl PixelFontRenderer {
     }
 }
 
-fn load_custom_or_system_font(spec: &str) -> Option<Font> {
+fn load_primary_font(spec: &str) -> Option<Font> {
     let trimmed = spec.trim();
     if !trimmed.is_empty() {
         let p = Path::new(trimmed);
         if p.is_file() {
-            if let Some(f) = try_load_font_file(p) {
+            if let Some(f) = try_load_font_file(p, 0) {
                 return Some(f);
             }
         }
-        // 通过 fontconfig 按字体名称查找（仅启动时查询一次，零播放损耗）
-        if let Ok(out) = Command::new("fc-match")
-            .args(["-f", "%{file}", trimmed])
-            .output()
-        {
-            if out.status.success() {
-                let resolved = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !resolved.is_empty() {
-                    if let Some(f) = try_load_font_file(Path::new(&resolved)) {
-                        return Some(f);
-                    }
-                }
-            }
+        if let Some(f) = fc_match_font(trimmed) {
+            return Some(f);
         }
     }
 
-    for path in FONT_CANDIDATES {
-        if let Some(f) = try_load_font_file(Path::new(path)) {
+    for path in LATIN_FONT_CANDIDATES {
+        if let Some(f) = try_load_font_file(Path::new(path), 0) {
+            return Some(f);
+        }
+    }
+    if let Some(f) = fc_match_font("sans-serif") {
+        return Some(f);
+    }
+    load_cjk_fallback_font()
+}
+
+fn load_cjk_fallback_font() -> Option<Font> {
+    if let Some(f) = fc_match_font(":lang=zh-cn") {
+        return Some(f);
+    }
+    for path in CJK_FONT_CANDIDATES {
+        if let Some(f) = try_load_font_file(Path::new(path), 0) {
             return Some(f);
         }
     }
     None
 }
 
-fn try_load_font_file(path: &Path) -> Option<Font> {
+fn fc_match_font(pattern: &str) -> Option<Font> {
+    let out = Command::new("fc-match")
+        .args(["-f", "%{file}\n%{index}", pattern])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let file = lines.next()?.trim();
+    if file.is_empty() {
+        return None;
+    }
+    let idx = lines
+        .next()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    try_load_font_file(Path::new(file), idx)
+}
+
+fn try_load_font_file(path: &Path, collection_index: u32) -> Option<Font> {
     let bytes = fs::read(path).ok()?;
     let settings = FontSettings {
-        collection_index: 0,
+        collection_index,
         scale: 40.0,
         ..FontSettings::default()
     };
