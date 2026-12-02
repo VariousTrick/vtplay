@@ -4,20 +4,26 @@ mod audio;
 mod config;
 mod core;
 mod error;
+mod i18n;
 mod logger;
 mod render;
 mod subtitle;
 mod tui;
 
 use app::App;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use config::Config;
+use i18n::Lang;
 use std::path::PathBuf;
 use std::process;
 use tui::{AppSettings, Launcher, PlaylistEntry, scan_dir_videos};
 
 fn main() {
-    let config = Config::parse();
+    let mut cmd = Config::command();
+    let cli_i18n = i18n::I18n(Lang::from_env());
+    cmd = cmd.about(cli_i18n.tr("app.cli_about"));
+    let matches = cmd.get_matches();
+    let config = Config::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     // 检查是否开启调试日志
     if config.debug || config.log_file.is_some() {

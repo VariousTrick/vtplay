@@ -2,6 +2,7 @@
 // 采用原生 MPV 极简克制单行风格（对齐 mpv --vo=tct / 纯终端模式）：
 // 平时 100% 纯净无干扰，按键即时单行反馈，关闭/超时彻底擦除，绝不留多行残影
 use crate::config::RenderMode;
+use crate::i18n::{I18n, Lang};
 use crate::tui::pixel_osd::{OsdPosition, PixelFontRenderer};
 use crate::tui::settings::ColorTheme;
 use crate::tui::text_width::{char_width, pad_to_width, str_width, truncate_to_width};
@@ -143,6 +144,7 @@ pub struct OsdState {
     pub osd_seek_percent: bool,
     pub colors: ColorTheme,
     pub cell_px: (u16, u16),
+    pub lang: Lang,
 
     /// 视频区 Toast 与左上角诊断面板渲染状态
     toast_visible: bool,
@@ -196,6 +198,7 @@ impl Default for OsdState {
             osd_seek_percent: true,
             colors: ColorTheme::default(),
             cell_px: (10, 20),
+            lang: Lang::ZhCn,
             toast_visible: false,
             toast_kitty_active: false,
             last_toast_key: String::new(),
@@ -410,25 +413,35 @@ impl OsdState {
             self.last_rendered_row = term_h;
             let _ = write!(out, "{C_RESET}\x1b[{term_h};1H\x1b[2K");
 
+            let i18n = I18n(self.lang);
             if let Some(buf) = &self.sub_path_input {
-                let avail = (term_w as usize).saturating_sub(44).max(10);
+                let prompt = i18n.osd_sub_path_prompt();
+                let hint = i18n.osd_sub_path_hint();
+                let reserved = str_width(prompt) + str_width(hint) + 10;
+                let avail = (term_w as usize).saturating_sub(reserved).max(10);
                 let shown = tail_to_width(buf, avail);
                 let _ = write!(
                     out,
-                    " {C_CYAN}加载字幕路径{C_RESET} {C_TEXT_MAIN}{shown}_{C_RESET}  {C_TEXT_DIM}[支持拖入/粘贴 | Enter 确认 / Esc 取消]{C_RESET}"
+                    " {C_CYAN}{prompt}{C_RESET} {C_TEXT_MAIN}{shown}_{C_RESET}  {C_TEXT_DIM}{hint}{C_RESET}"
                 );
             } else if let Some(name) = &self.sub_confirm_prompt {
-                let avail = (term_w as usize).saturating_sub(42).max(10);
+                let prompt = i18n.osd_sub_confirm_prompt();
+                let hint = i18n.osd_sub_confirm_hint();
+                let reserved = str_width(prompt) + str_width(hint) + 8;
+                let avail = (term_w as usize).saturating_sub(reserved).max(10);
                 let shown = truncate_to_width(name, avail);
                 let _ = write!(
                     out,
-                    " {C_CYAN}检测到外挂字幕:{C_RESET} {C_TEXT_MAIN}{shown}{C_RESET}  {C_YELLOW}[Enter/y 加载 | Esc/n 取消]{C_RESET}"
+                    " {C_CYAN}{prompt}{C_RESET} {C_TEXT_MAIN}{shown}{C_RESET}  {C_YELLOW}{hint}{C_RESET}"
                 );
             } else if let Some(buf) = &self.goto_input {
                 let tot = format_duration(self.total_secs);
+                let prompt = i18n.osd_goto_prompt();
+                let meta = i18n.osd_goto_meta(&tot);
+                let hint = i18n.osd_goto_hint();
                 let _ = write!(
                     out,
-                    " {C_CYAN}跳转至时间{C_RESET} {C_TEXT_MUTED}(MM:SS / HH:MM:SS / 秒, 总长 {tot}):{C_RESET} {C_TEXT_MAIN}{buf}_{C_RESET}   {C_TEXT_DIM}[Enter 确认 / Esc 取消]{C_RESET}"
+                    " {C_CYAN}{prompt}{C_RESET} {C_TEXT_MUTED}{meta}{C_RESET} {C_TEXT_MAIN}{buf}_{C_RESET}   {C_TEXT_DIM}{hint}{C_RESET}"
                 );
             } else if self.show_bottom_bar {
                 self.render_stats_hud(&mut out, term_w);
@@ -638,7 +651,7 @@ impl OsdState {
                     "Kitty (Base64)"
                 }
             }
-            RenderMode::Sixel => "Sixel (216色)",
+            RenderMode::Sixel => I18n(self.lang).tr("osd.mode_sixel_diag"),
             RenderMode::Sextant => "Sextant (2×3)",
             RenderMode::HalfBlock => "HalfBlock",
             RenderMode::Braille => "Braille (2×4)",
@@ -670,7 +683,7 @@ impl OsdState {
                 self.source_width,
                 self.source_height,
                 self.decode_label,
-                self.filter_label.as_deref().unwrap_or("原画"),
+                self.filter_label.as_deref().unwrap_or_else(|| I18n(self.lang).osd_orig_filter()),
                 self.transform_label.as_deref().unwrap_or("0°")
             ),
             format!(
@@ -732,7 +745,7 @@ impl OsdState {
             extra.push_str(&tag);
         }
         if self.muted {
-            let tag = format!(" {C_RED}[静音]{C_RESET}");
+            let tag = format!(" {C_RED}{}{C_RESET}", I18n(self.lang).osd_muted_tag());
             extra_len += visible_len(&tag);
             extra.push_str(&tag);
         }
@@ -816,7 +829,7 @@ impl OsdState {
             OsdPopupKind::Mode(mode) => {
                 let desc = match mode {
                     RenderMode::Kitty => "Kitty GPU",
-                    RenderMode::Sixel => "Sixel 像素",
+                    RenderMode::Sixel => I18n(self.lang).tr("osd.mode_sixel_toast"),
                     RenderMode::Sextant => "Sextant 2x3",
                     RenderMode::HalfBlock => "HalfBlock",
                     RenderMode::Braille => "Braille 2x4",
@@ -853,18 +866,26 @@ impl OsdState {
     }
 
     /// 渲染动态快捷键帮助浮层（自动反映 ~/.config/vtplay/config.toml 中当前生效的键位）
-    pub fn render_help_overlay(term_w: u16, term_h: u16, rows: &[(String, String)]) -> String {
+    pub fn render_help_overlay(
+        term_w: u16,
+        term_h: u16,
+        rows: &[(String, String)],
+        lang: Lang,
+    ) -> String {
+        let i18n = I18n(lang);
         let mut out = String::with_capacity(2048);
         let max_rows = (term_h as usize).saturating_sub(5).max(4);
         let start_col = if term_w > 66 { (term_w - 64) / 2 } else { 2 };
 
         let _ = write!(
             out,
-            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} [KEYS] vtplay 快捷键速查 (由 config.toml 动态生成) {C_RESET}"
+            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} {} {C_RESET}",
+            i18n.osd_help_title()
         );
         let _ = write!(
             out,
-            "\x1b[3;{start_col}H{C_TEXT_MUTED} 按 ? / F1 / Esc 关闭此帮助浮层{C_RESET}"
+            "\x1b[3;{start_col}H{C_TEXT_MUTED} {}{C_RESET}",
+            i18n.osd_help_hint()
         );
 
         for (i, (key, desc)) in rows.iter().take(max_rows).enumerate() {
@@ -887,9 +908,11 @@ impl OsdState {
         items: &[String],
         active_idx: usize,
         cursor_idx: usize,
+        lang: Lang,
     ) -> String {
-        let title = format!("[LUT] 色彩滤镜 / 外部 .cube 列表 ({} 项)", items.len());
-        let hint = "Up/Down(j/k) 选择  Enter 应用  Esc/C 关闭";
+        let i18n = I18n(lang);
+        let title = i18n.lut_menu_title(items.len());
+        let hint = i18n.lut_menu_hint();
         let tagged: Vec<(String, bool)> = items
             .iter()
             .enumerate()
@@ -904,9 +927,11 @@ impl OsdState {
         term_h: u16,
         items: &[(String, bool)],
         cursor_idx: usize,
+        lang: Lang,
     ) -> String {
-        let title = format!("[SUB] 外挂字幕轨道列表 ({} 项)", items.len());
-        let hint = "Up/Down(j/k) 选择  Enter 加载  Esc/S 关闭";
+        let i18n = I18n(lang);
+        let title = i18n.sub_menu_title(items.len());
+        let hint = i18n.sub_menu_hint();
         Self::render_list_overlay(term_w, term_h, &title, hint, items, cursor_idx)
     }
 

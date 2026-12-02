@@ -38,7 +38,13 @@ impl HistoryItem {
     }
 
     /// 格式化相对时间（如 “5 分钟前”、“昨天”）
+    #[allow(dead_code)]
     pub fn format_relative_time(&self) -> String {
+        self.format_relative_time_for(crate::i18n::Lang::ZhCn)
+    }
+
+    pub fn format_relative_time_for(&self, lang: crate::i18n::Lang) -> String {
+        let i18n = crate::i18n::I18n(lang);
         if self.timestamp == 0 {
             return "-".into();
         }
@@ -49,16 +55,16 @@ impl HistoryItem {
         if now >= self.timestamp {
             let diff = now - self.timestamp;
             if diff < 60 {
-                "刚刚".into()
+                i18n.tr("launcher.time_just_now").into()
             } else if diff < 3600 {
-                format!("{} 分钟前", diff / 60)
+                i18n.tr_fmt("launcher.time_mins_ago", &[("n", &(diff / 60).to_string())])
             } else if diff < 86400 {
-                format!("{} 小时前", diff / 3600)
+                i18n.tr_fmt("launcher.time_hours_ago", &[("n", &(diff / 3600).to_string())])
             } else {
-                format!("{} 天前", diff / 86400)
+                i18n.tr_fmt("launcher.time_days_ago", &[("n", &(diff / 86400).to_string())])
             }
         } else {
-            "刚刚".into()
+            i18n.tr("launcher.time_just_now").into()
         }
     }
 }

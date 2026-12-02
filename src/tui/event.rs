@@ -1,5 +1,6 @@
 // 终端键盘输入与参数化动作映射模块
 use crate::error::Result;
+use crate::i18n::{I18n, Lang};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 use std::time::Duration;
 
@@ -395,63 +396,78 @@ pub fn format_action(action: PlayerAction) -> String {
     }
 }
 
-/// 动作的中文帮助说明（用于动态生成 `?` 帮助浮层）
-pub fn describe_action(action: PlayerAction) -> String {
+/// 动作的双语帮助说明（从 locales/*.cfg 读取，用于动态生成 `?` 帮助浮层）
+pub fn describe_action(action: PlayerAction, lang: Lang) -> String {
+    let i18n = I18n(lang);
     match action {
-        PlayerAction::TogglePause => "暂停 / 恢复播放".to_string(),
-        PlayerAction::Seek(s) if s > 0 => format!("快进 {s} 秒"),
-        PlayerAction::Seek(s) => format!("快退 {} 秒", s.abs()),
+        PlayerAction::TogglePause => i18n.tr("key.pause").to_string(),
+        PlayerAction::Seek(s) if s > 0 => i18n.tr_fmt("key.seek_fwd", &[("secs", &s.to_string())]),
+        PlayerAction::Seek(s) => i18n.tr_fmt("key.seek_bwd", &[("secs", &s.abs().to_string())]),
         PlayerAction::AdjustVolume(v) if v > 0.0 => {
-            format!("音量 +{}%", (v * 100.0).round() as i32)
+            let pct = (v * 100.0).round() as i32;
+            i18n.tr_fmt("key.vol_up", &[("pct", &pct.to_string())])
         }
         PlayerAction::AdjustVolume(v) => {
-            format!("音量 -{}%", (v.abs() * 100.0).round() as i32)
+            let pct = (v.abs() * 100.0).round() as i32;
+            i18n.tr_fmt("key.vol_down", &[("pct", &pct.to_string())])
         }
-        PlayerAction::ToggleMute => "静音 / 取消静音".to_string(),
-        PlayerAction::CycleRenderMode => "切换渲染模式".to_string(),
-        PlayerAction::ToggleHwdec => "切换硬件解码 / CPU 软解".to_string(),
-        PlayerAction::CycleColorFilter => "切换 3D LUT 色彩风格".to_string(),
-        PlayerAction::ToggleLutMenu => "打开 / 关闭 LUT 列表菜单".to_string(),
-        PlayerAction::AdjustFilterHue(d) if d > 0 => format!("自定义色相 +{d}°"),
-        PlayerAction::AdjustFilterHue(d) => format!("自定义色相 {d}°"),
-        PlayerAction::Rotate(0) => "重置画面方向为 0°".to_string(),
-        PlayerAction::Rotate(d) if d > 0 => format!("顺时针旋转画面 +{d}°"),
-        PlayerAction::Rotate(d) => format!("逆时针旋转画面 {d}°"),
-        PlayerAction::ToggleFlipH => "水平镜像翻转".to_string(),
-        PlayerAction::ToggleFlipV => "垂直翻转".to_string(),
-        PlayerAction::ToggleOsd => "显示 / 隐藏左上角诊断面板".to_string(),
-        PlayerAction::ToggleBottomBar => "显示 / 隐藏底部进度控制条".to_string(),
-        PlayerAction::ToggleHelp => "打开 / 关闭快捷键帮助".to_string(),
-        PlayerAction::ResetState => "一键重置默认状态".to_string(),
-        PlayerAction::BackOrClose => "分层关闭当前浮层".to_string(),
-        PlayerAction::TogglePlaylist => "开关右侧播放列表".to_string(),
-        PlayerAction::PlaylistUp => "列表光标上移".to_string(),
-        PlayerAction::PlaylistDown => "列表光标下移".to_string(),
-        PlayerAction::PlaylistTabPrev => "列表上一栏 Tab".to_string(),
-        PlayerAction::PlaylistTabNext => "列表下一栏 Tab".to_string(),
-        PlayerAction::PlaylistTabSelect(i) => format!("列表直达第 {} 栏", i + 1),
-        PlayerAction::PlaylistPlaySelected => "播放列表选中视频".to_string(),
-        PlayerAction::PlaylistRemoveSelected => "从列表/收藏移除".to_string(),
-        PlayerAction::ToggleFavorite => "收藏 / 取消收藏".to_string(),
-        PlayerAction::ToggleAutoNext => "开关自动连播".to_string(),
-        PlayerAction::NextTrack => "下一集".to_string(),
-        PlayerAction::PrevTrack => "上一集".to_string(),
-        PlayerAction::AbLoop => "A-B 片段循环 (设A / 设B / 清除)".to_string(),
-        PlayerAction::GotoTime => "输入时间精确跳转 (如 12:34)".to_string(),
-        PlayerAction::AdjustSpeed(d) if d >= 0.0 => format!("播放倍速 +{d:.2}x"),
-        PlayerAction::AdjustSpeed(d) => format!("播放倍速 {d:.2}x"),
-        PlayerAction::SetSpeed(s) => format!("直接设为 {s:.2}x 倍速"),
-        PlayerAction::SpeedUp => "播放加速 (按默认步进)".to_string(),
-        PlayerAction::SpeedDown => "播放减速 (按默认步进)".to_string(),
-        PlayerAction::SpeedReset => "重置 1.0x 倍速".to_string(),
-        PlayerAction::ToggleSubtitles => "显示 / 隐藏外挂字幕".to_string(),
-        PlayerAction::ToggleSubMenu => "打开 / 关闭字幕轨道菜单".to_string(),
-        PlayerAction::SubDelay(d) if d >= 0.0 => format!("字幕延迟 +{d:.2}s"),
-        PlayerAction::SubDelay(d) => format!("字幕提前 {:.2}s", d.abs()),
-        PlayerAction::SubDelayEarlier => "字幕提前 (按默认步进)".to_string(),
-        PlayerAction::SubDelayLater => "字幕延迟 (按默认步进)".to_string(),
-        PlayerAction::Quit => "退出播放器".to_string(),
-        PlayerAction::None => "无动作".to_string(),
+        PlayerAction::ToggleMute => i18n.tr("key.mute").to_string(),
+        PlayerAction::CycleRenderMode => i18n.tr("key.cycle_mode").to_string(),
+        PlayerAction::ToggleHwdec => i18n.tr("key.toggle_hwdec").to_string(),
+        PlayerAction::CycleColorFilter => i18n.tr("key.cycle_filter").to_string(),
+        PlayerAction::ToggleLutMenu => i18n.tr("key.lut_menu").to_string(),
+        PlayerAction::AdjustFilterHue(d) if d > 0 => {
+            i18n.tr_fmt("key.hue_pos", &[("deg", &d.to_string())])
+        }
+        PlayerAction::AdjustFilterHue(d) => i18n.tr_fmt("key.hue_neg", &[("deg", &d.to_string())]),
+        PlayerAction::Rotate(0) => i18n.tr("key.rot_reset").to_string(),
+        PlayerAction::Rotate(d) if d > 0 => i18n.tr_fmt("key.rot_cw", &[("deg", &d.to_string())]),
+        PlayerAction::Rotate(d) => i18n.tr_fmt("key.rot_ccw", &[("deg", &d.to_string())]),
+        PlayerAction::ToggleFlipH => i18n.tr("key.flip_h").to_string(),
+        PlayerAction::ToggleFlipV => i18n.tr("key.flip_v").to_string(),
+        PlayerAction::ToggleOsd => i18n.tr("key.osd").to_string(),
+        PlayerAction::ToggleBottomBar => i18n.tr("key.bottom_bar").to_string(),
+        PlayerAction::ToggleHelp => i18n.tr("key.help").to_string(),
+        PlayerAction::ResetState => i18n.tr("key.reset").to_string(),
+        PlayerAction::BackOrClose => i18n.tr("key.close").to_string(),
+        PlayerAction::TogglePlaylist => i18n.tr("key.playlist").to_string(),
+        PlayerAction::PlaylistUp => i18n.tr("key.pl_up").to_string(),
+        PlayerAction::PlaylistDown => i18n.tr("key.pl_down").to_string(),
+        PlayerAction::PlaylistTabPrev => i18n.tr("key.pl_tab_prev").to_string(),
+        PlayerAction::PlaylistTabNext => i18n.tr("key.pl_tab_next").to_string(),
+        PlayerAction::PlaylistTabSelect(i) => {
+            i18n.tr_fmt("key.pl_tab_n", &[("n", &(i + 1).to_string())])
+        }
+        PlayerAction::PlaylistPlaySelected => i18n.tr("key.pl_play").to_string(),
+        PlayerAction::PlaylistRemoveSelected => i18n.tr("key.pl_remove").to_string(),
+        PlayerAction::ToggleFavorite => i18n.tr("key.fav").to_string(),
+        PlayerAction::ToggleAutoNext => i18n.tr("key.auto_next").to_string(),
+        PlayerAction::NextTrack => i18n.tr("key.next").to_string(),
+        PlayerAction::PrevTrack => i18n.tr("key.prev").to_string(),
+        PlayerAction::AbLoop => i18n.tr("key.ab_loop").to_string(),
+        PlayerAction::GotoTime => i18n.tr("key.goto_time").to_string(),
+        PlayerAction::AdjustSpeed(d) if d >= 0.0 => {
+            i18n.tr_fmt("key.speed_pos", &[("val", &format!("{d:.2}"))])
+        }
+        PlayerAction::AdjustSpeed(d) => {
+            i18n.tr_fmt("key.speed_neg", &[("val", &format!("{d:.2}"))])
+        }
+        PlayerAction::SetSpeed(s) => i18n.tr_fmt("key.speed_set", &[("val", &format!("{s:.2}"))]),
+        PlayerAction::SpeedUp => i18n.tr("key.speed_up").to_string(),
+        PlayerAction::SpeedDown => i18n.tr("key.speed_down").to_string(),
+        PlayerAction::SpeedReset => i18n.tr("key.speed_reset").to_string(),
+        PlayerAction::ToggleSubtitles => i18n.tr("key.sub_toggle").to_string(),
+        PlayerAction::ToggleSubMenu => i18n.tr("key.sub_menu").to_string(),
+        PlayerAction::SubDelay(d) if d >= 0.0 => {
+            i18n.tr_fmt("key.sub_delay_pos", &[("secs", &format!("{d:.2}"))])
+        }
+        PlayerAction::SubDelay(d) => {
+            i18n.tr_fmt("key.sub_delay_neg", &[("secs", &format!("{:.2}", d.abs()))])
+        }
+        PlayerAction::SubDelayEarlier => i18n.tr("key.sub_delay_earlier").to_string(),
+        PlayerAction::SubDelayLater => i18n.tr("key.sub_delay_later").to_string(),
+        PlayerAction::Quit => i18n.tr("key.quit").to_string(),
+        PlayerAction::None => i18n.tr("key.none").to_string(),
     }
 }
 
@@ -572,7 +588,7 @@ impl KeyMap {
     }
 
     /// 按动作去重聚合生成动态帮助清单（反映当前生效的配置文件）
-    pub fn help_rows(&self) -> Vec<(String, String)> {
+    pub fn help_rows(&self, lang: Lang) -> Vec<(String, String)> {
         let mut rows: Vec<(String, PlayerAction)> = Vec::new();
         for (combo, action) in &self.bindings {
             if *action == PlayerAction::None || *combo == KeyCombo::with_ctrl(KeyCode::Char('c')) {
@@ -591,7 +607,7 @@ impl KeyMap {
             }
         }
         rows.into_iter()
-            .map(|(k, a)| (k, describe_action(a)))
+            .map(|(k, a)| (k, describe_action(a, lang)))
             .collect()
     }
 }

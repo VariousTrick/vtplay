@@ -62,13 +62,14 @@ impl HwdecMode {
         }
     }
 
-    pub fn display_name(self) -> &'static str {
+    pub fn display_name(self, lang: crate::i18n::Lang) -> &'static str {
+        let i18n = crate::i18n::I18n(lang);
         match self {
-            Self::Auto => "Auto (自动探测)",
+            Self::Auto => i18n.tr("launcher.hwdec_auto"),
             Self::Vaapi => "VA-API (Intel/AMD)",
             Self::Cuda => "CUDA (NVIDIA)",
             Self::Vulkan => "Vulkan Video",
-            Self::No => "No (纯软解)",
+            Self::No => i18n.tr("launcher.hwdec_no"),
         }
     }
 

@@ -3,6 +3,7 @@ use crate::config::{Config, RenderMode};
 use crate::core::clock::{MasterClock, SyncDecision};
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::{Result, VtplayError};
+use crate::i18n::{I18n, Lang};
 use crate::render::{Layout, RenderEngine, buffer::RgbFrame};
 use crate::subtitle::{SubtitleRenderKey, SubtitleState};
 use crate::tui::{
@@ -28,6 +29,7 @@ pub struct App {
     subtitle_state: SubtitleState,
     subtitle_font: PixelFontRenderer,
     pending_sub_drop: Option<PathBuf>,
+    lang: Lang,
     playlist: PlaylistState,
     settings: AppSettings,
     pending_switch: Option<PlaylistEntry>,
@@ -73,7 +75,9 @@ impl App {
         effective_config.volume = Some(eff_vol);
         effective_config.default_net_cache_mb = Some(settings.cache_mb);
         effective_config.default_back_cache_mb = Some(settings.back_cache_mb);
+        let lang = settings.language.resolve();
         let mut osd = OsdState::new(eff_mode, eff_vol, effective_config.mute);
+        osd.lang = lang;
         osd.osd_font_size = settings.osd_font_size;
         osd.osd_position = settings.osd_position;
         osd.osd_bar = settings.osd_bar;
@@ -103,12 +107,12 @@ impl App {
         osd.transform_label = if default_transform.is_identity() {
             None
         } else {
-            Some(default_transform.label())
+            Some(default_transform.label_for(lang))
         };
         if let Some(ref lut_path) = effective_config.lut_file {
             if let Err(err) = render_engine.load_filter_lut(lut_path) {
                 log::warn!("加载外部 .cube LUT 失败: {}", err);
-                osd.trigger_notice("外部 .cube LUT 加载失败，已使用默认预设");
+                osd.trigger_notice(I18n(lang).notice_lut_default_failed());
             }
         } else if !settings.default_lut.trim().is_empty() {
             let trimmed = settings.default_lut.trim();
@@ -146,6 +150,7 @@ impl App {
             subtitle_state,
             subtitle_font,
             pending_sub_drop: None,
+            lang,
             playlist: PlaylistState::new(queue, playing_idx),
             settings,
             pending_switch: None,
@@ -201,12 +206,12 @@ impl App {
                 self.render_engine.set_mode(RenderMode::Sixel);
                 self.osd_state.mode = RenderMode::Sixel;
                 self.osd_state
-                    .trigger_notice("当前终端不支持 Kitty 协议，已自动切换为 Sixel");
+                    .trigger_notice(self.i18n().tr("notice.fallback_kitty_to_sixel"));
             } else {
                 self.render_engine.set_mode(RenderMode::HalfBlock);
                 self.osd_state.mode = RenderMode::HalfBlock;
                 self.osd_state
-                    .trigger_notice("当前终端不支持 Kitty 协议，已自动回退为 HalfBlock 半块");
+                    .trigger_notice(self.i18n().tr("notice.fallback_kitty_to_half"));
             }
         } else if self.render_engine.current_mode() == RenderMode::Sixel
             && !self.render_engine.probe_sixel(&mut out_writer)
@@ -214,7 +219,7 @@ impl App {
             self.render_engine.set_mode(RenderMode::HalfBlock);
             self.osd_state.mode = RenderMode::HalfBlock;
             self.osd_state
-                .trigger_notice("当前终端不支持 Sixel，已自动回退为 HalfBlock 半块");
+                .trigger_notice(self.i18n().tr("notice.fallback_sixel_to_half"));
         }
         let mut last_result = (0.0, 0.0);
 
@@ -234,7 +239,7 @@ impl App {
                 self.osd_state.transform_label = if self.default_transform.is_identity() {
                     None
                 } else {
-                    Some(self.default_transform.label())
+                    Some(self.default_transform.label_for(self.lang))
                 };
             }
             self.current_seek_gen = 0;
@@ -247,8 +252,10 @@ impl App {
                         log::warn!("播放条目失败 ({}): {}", current_entry.url_or_path, err);
                         if let Some((_, next_entry)) = self.playlist.step_track(1) {
                             if next_entry.url_or_path != current_entry.url_or_path {
-                                self.osd_state
-                                    .trigger_notice(format!("[!] 跳过无法播放的文件: {err}"));
+                                let msg = self
+                                    .i18n()
+                                    .tr_fmt("notice.skip_unplayable", &[("err", &err.to_string())]);
+                                self.osd_state.trigger_notice(msg);
                                 current_entry = next_entry;
                                 continue;
                             }
@@ -332,14 +339,14 @@ impl App {
                 self.config.sub_file.as_deref(),
                 self.settings.sub_enabled,
             ) {
-                self.osd_state.trigger_notice(err);
+                self.osd_state.trigger_notice(err.format_message(self.i18n()));
             }
         } else if let Some(ref sub) = self.config.sub_file {
             if let Some(err) =
                 self.subtitle_state
                     .load_for_video(&file_path, Some(sub.as_path()), true)
             {
-                self.osd_state.trigger_notice(err);
+                self.osd_state.trigger_notice(err.format_message(self.i18n()));
             }
         } else {
             self.subtitle_state.cues.clear();
@@ -791,6 +798,10 @@ impl App {
         }
     }
 
+    fn i18n(&self) -> I18n {
+        I18n(self.lang)
+    }
+
     fn non_kitty_diag_rows(&self) -> u16 {
         if self.osd_state.show_stats && self.render_engine.current_mode() != RenderMode::Kitty {
             OsdState::NON_KITTY_DIAG_ROWS
@@ -817,8 +828,9 @@ impl App {
         out_writer: &mut W,
     ) -> Result<()> {
         if self.osd_state.show_help {
-            let help_rows = self.settings.keymap.help_rows();
-            let help_str = OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows);
+            let help_rows = self.settings.keymap.help_rows(self.lang);
+            let help_str =
+                OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows, self.lang);
             out_writer.write_all(help_str.as_bytes())?;
         }
         if self.osd_state.show_lut_menu {
@@ -829,16 +841,18 @@ impl App {
                 &items,
                 active_idx,
                 self.osd_state.lut_cursor,
+                self.lang,
             );
             out_writer.write_all(lut_str.as_bytes())?;
         }
         if self.subtitle_state.show_menu {
-            let items = self.subtitle_state.menu_items();
+            let items = self.subtitle_state.menu_items(self.i18n());
             let sub_str = OsdState::render_sub_overlay(
                 avail_w,
                 cur_term_h,
                 &items,
                 self.subtitle_state.menu_cursor,
+                self.lang,
             );
             out_writer.write_all(sub_str.as_bytes())?;
         }
@@ -1029,7 +1043,7 @@ impl App {
 
         if self.subtitle_state.show_menu {
             let keys = drain_raw_keys(Duration::from_millis(1))?;
-            let items = self.subtitle_state.menu_items();
+            let items = self.subtitle_state.menu_items(self.i18n());
             let total = items.len();
             for key in keys {
                 use crossterm::event::KeyCode;
@@ -1075,7 +1089,7 @@ impl App {
                         writer.flush()?;
                         if idx == 0 {
                             self.subtitle_state.disable_track();
-                            self.osd_state.trigger_notice("[SUB] 字幕: 关闭");
+                            self.osd_state.trigger_notice(self.i18n().sub_disabled_notice());
                         } else if idx == 1 {
                             self.osd_state.sub_path_input = Some(String::new());
                         } else {
@@ -1084,15 +1098,14 @@ impl App {
                                     let name = self
                                         .subtitle_state
                                         .active_track_name()
-                                        .unwrap_or_else(|| "已加载".to_string());
-                                    self.osd_state.trigger_notice(format!(
-                                        "[SUB] {} ({} 条)",
-                                        name, count
-                                    ));
+                                        .unwrap_or_default();
+                                    self.osd_state.trigger_notice(
+                                        self.i18n().sub_loaded_notice(&name, count),
+                                    );
                                 }
                                 Err(err) => {
-                                    log::warn!("加载外挂字幕失败: {}", err);
-                                    self.osd_state.trigger_notice(err);
+                                    log::warn!("加载外挂字幕失败: {:?}", err);
+                                    self.osd_state.trigger_notice(err.format_message(self.i18n()));
                                 }
                             }
                         }
@@ -1157,7 +1170,7 @@ impl App {
                             }
                             Err(err) => {
                                 log::warn!("加载外部 .cube LUT 失败: {}", err);
-                                self.osd_state.trigger_notice("外部 .cube LUT 加载失败");
+                                self.osd_state.trigger_notice(self.i18n().notice_lut_failed());
                             }
                         }
                         break;
@@ -1192,7 +1205,7 @@ impl App {
                                 self.osd_state.trigger_seek(0);
                             } else {
                                 self.osd_state
-                                    .trigger_notice("时间格式无效 (示例: 12:34 或 90)");
+                                    .trigger_notice(self.i18n().notice_invalid_time());
                             }
                             self.needs_paused_redraw = true;
                         }
@@ -1232,7 +1245,7 @@ impl App {
                         self.pending_sub_drop = None;
                         self.osd_state.sub_confirm_prompt = None;
                         self.needs_paused_redraw = true;
-                        self.osd_state.trigger_notice("[SUB] 已取消加载拖入字幕");
+                        self.osd_state.trigger_notice(self.i18n().sub_drop_cancelled());
                         break;
                     }
                     _ => {}
@@ -1264,7 +1277,7 @@ impl App {
                             if let Some(path) = parse_single_path_input(&buf) {
                                 self.load_external_subtitle(&path);
                             } else {
-                                self.osd_state.trigger_notice("[SUB] 请输入有效的字幕文件路径");
+                                self.osd_state.trigger_notice(self.i18n().sub_enter_valid_path());
                             }
                             self.needs_paused_redraw = true;
                         }
@@ -1299,9 +1312,9 @@ impl App {
                 ));
             }
             if count == 1 {
-                self.osd_state.trigger_notice("[LIST] 已拖入播放队列 (+1)");
+                self.osd_state.trigger_notice(self.i18n().notice_drop_one());
             } else {
-                self.osd_state.trigger_notice("[LIST] 已批量拖入播放队列");
+                self.osd_state.trigger_notice(self.i18n().notice_drop_many());
             }
         }
         if let Some(sub_path) = dropped.subtitle_paths.into_iter().next() {
@@ -1355,11 +1368,8 @@ impl App {
                 PlayerAction::TogglePlaylist => {
                     let vis = self.playlist.toggle_visible();
                     self.needs_paused_redraw = true;
-                    self.osd_state.trigger_notice(if vis {
-                        "[LIST] 播放列表已打开"
-                    } else {
-                        "[LIST] 播放列表已关闭"
-                    });
+                    self.osd_state
+                        .trigger_notice(self.i18n().notice_playlist_toggled(vis));
                 }
                 PlayerAction::PlaylistUp => {
                     if self.playlist.visible {
@@ -1404,9 +1414,9 @@ impl App {
                     let added = FavoritesManager::toggle(&target_url, target_title.as_deref());
                     self.playlist.refresh_caches();
                     self.osd_state.trigger_notice(if added {
-                        "* 已加入收藏夹"
+                        self.i18n().tr("notice.fav_added")
                     } else {
-                        "- 已移出收藏夹"
+                        self.i18n().tr("notice.fav_removed")
                     });
                 }
                 PlayerAction::ToggleAutoNext => {
@@ -1414,10 +1424,10 @@ impl App {
                     self.settings.auto_next = self.settings.loop_mode != LoopMode::StopAtEnd;
                     let _ = self.settings.save();
                     let msg = match self.settings.loop_mode {
-                        LoopMode::StopAtEnd => "[STOP] 列表模式: 播完停止",
-                        LoopMode::Sequential => "[SEQ] 列表模式: 顺序连播",
-                        LoopMode::LoopPlaylist => "[LOOP] 列表模式: 列表循环",
-                        LoopMode::LoopSingle => "[1] 列表模式: 单曲循环",
+                        LoopMode::StopAtEnd => self.i18n().tr("notice.loop_mode_stop"),
+                        LoopMode::Sequential => self.i18n().tr("notice.loop_mode_seq"),
+                        LoopMode::LoopPlaylist => self.i18n().tr("notice.loop_mode_all"),
+                        LoopMode::LoopSingle => self.i18n().tr("notice.loop_mode_one"),
                     };
                     self.osd_state.trigger_notice(msg);
                 }
@@ -1426,7 +1436,7 @@ impl App {
                         self.pending_switch = Some(entry);
                         return Ok(false);
                     } else {
-                        self.osd_state.trigger_notice("已是列表最后一集");
+                        self.osd_state.trigger_notice(self.i18n().tr("notice.last_track"));
                     }
                 }
                 PlayerAction::PrevTrack => {
@@ -1434,7 +1444,7 @@ impl App {
                         self.pending_switch = Some(entry);
                         return Ok(false);
                     } else {
-                        self.osd_state.trigger_notice("已是列表第一集");
+                        self.osd_state.trigger_notice(self.i18n().tr("notice.first_track"));
                     }
                 }
                 PlayerAction::TogglePause => {
@@ -1469,14 +1479,18 @@ impl App {
                     };
                     pipeline.switch_hwdec(next_mode, cur_pts, self.current_seek_gen);
                     let notice = match (next_mode, self.config.cli_hwdec_override, saved_ok) {
-                        (crate::config::HwdecMode::No, false, true) => "解码切换: S/W (已记住偏好)",
-                        (crate::config::HwdecMode::No, false, false) => {
-                            "解码切换: S/W (保存配置失败，仅本次生效)"
+                        (crate::config::HwdecMode::No, false, true) => {
+                            self.i18n().tr("notice.hwdec_sw_saved")
                         }
-                        (crate::config::HwdecMode::No, true, _) => "解码切换: S/W (仅本次临时生效)",
-                        (_, false, true) => "解码切换: H/W 自动 (已记住偏好)",
-                        (_, false, false) => "解码切换: H/W 自动 (保存配置失败，仅本次生效)",
-                        (_, true, _) => "解码切换: H/W 自动 (仅本次临时生效)",
+                        (crate::config::HwdecMode::No, false, false) => {
+                            self.i18n().tr("notice.hwdec_sw_save_err")
+                        }
+                        (crate::config::HwdecMode::No, true, _) => {
+                            self.i18n().tr("notice.hwdec_sw_temp")
+                        }
+                        (_, false, true) => self.i18n().tr("notice.hwdec_hw_saved"),
+                        (_, false, false) => self.i18n().tr("notice.hwdec_hw_save_err"),
+                        (_, true, _) => self.i18n().tr("notice.hwdec_hw_temp"),
                     };
                     self.osd_state.trigger_notice(notice);
                 }
@@ -1528,12 +1542,11 @@ impl App {
                 }
                 PlayerAction::ToggleSubtitles => {
                     if self.subtitle_state.tracks.is_empty() {
-                        self.osd_state
-                            .trigger_notice("[SUB] 未检测到同目录 .srt 字幕");
+                        self.osd_state.trigger_notice(self.i18n().sub_none_detected());
                     } else if self.subtitle_state.is_active() {
                         self.subtitle_state.disable_track();
                         self.needs_paused_redraw = true;
-                        self.osd_state.trigger_notice("[SUB] 字幕: 关闭");
+                        self.osd_state.trigger_notice(self.i18n().sub_disabled_notice());
                     } else {
                         let idx = self.subtitle_state.active_track.unwrap_or(0);
                         match self.subtitle_state.select_track(idx) {
@@ -1542,14 +1555,13 @@ impl App {
                                 let name = self
                                     .subtitle_state
                                     .active_track_name()
-                                    .unwrap_or_else(|| "已开启".to_string());
-                                self.osd_state.trigger_notice(format!(
-                                    "[SUB] {} ({} 条)",
-                                    name, count
-                                ));
+                                    .unwrap_or_default();
+                                self.osd_state
+                                    .trigger_notice(self.i18n().sub_loaded_notice(&name, count));
                             }
-                            Err(_) => {
-                                self.osd_state.trigger_notice("[SUB] 字幕文件加载失败");
+                            Err(err) => {
+                                self.osd_state
+                                    .trigger_notice(err.format_message(self.i18n()));
                             }
                         }
                     }
@@ -1598,10 +1610,10 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label())
+                        Some(tf.label_for(self.lang))
                     };
                     self.osd_state
-                        .trigger_notice(format!("[ROT] 方向: {}", tf.label()));
+                        .trigger_notice(self.i18n().notice_rotation(&tf.label_for(self.lang)));
                 }
                 PlayerAction::ToggleFlipH => {
                     let tf = self.render_engine.toggle_flip_h();
@@ -1609,10 +1621,12 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label())
+                        Some(tf.label_for(self.lang))
                     };
-                    self.osd_state
-                        .trigger_notice(format!("[FLIP-H] 方向: {}", tf.label()));
+                    let msg = self
+                        .i18n()
+                        .tr_fmt("notice.flip_h", &[("label", &tf.label_for(self.lang))]);
+                    self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::ToggleFlipV => {
                     let tf = self.render_engine.toggle_flip_v();
@@ -1620,10 +1634,12 @@ impl App {
                     self.osd_state.transform_label = if tf.is_identity() {
                         None
                     } else {
-                        Some(tf.label())
+                        Some(tf.label_for(self.lang))
                     };
-                    self.osd_state
-                        .trigger_notice(format!("[FLIP-V] 方向: {}", tf.label()));
+                    let msg = self
+                        .i18n()
+                        .tr_fmt("notice.flip_v", &[("label", &tf.label_for(self.lang))]);
+                    self.osd_state.trigger_notice(msg);
                 }
                 PlayerAction::ToggleOsd => {
                     self.osd_state.toggle_stats();
@@ -1653,7 +1669,7 @@ impl App {
                     self.osd_state.transform_label = if self.default_transform.is_identity() {
                         None
                     } else {
-                        Some(self.default_transform.label())
+                        Some(self.default_transform.label_for(self.lang))
                     };
                     self.speed = 1.0;
                     self.clock.set_speed(1.0);
@@ -1663,8 +1679,7 @@ impl App {
                     self.ab_loop_b = None;
                     self.osd_state.ab_loop = (None, None);
                     self.needs_paused_redraw = true;
-                    self.osd_state
-                        .trigger_notice("[RESET] 已重置: 1.0x 原速 / 原画 / 默认方向 / 无循环");
+                    self.osd_state.trigger_notice(self.i18n().tr("notice.reset"));
                 }
                 PlayerAction::GotoTime => {
                     self.osd_state.goto_input = Some(String::new());
@@ -1687,7 +1702,8 @@ impl App {
                                 self.osd_state.ab_loop = (Some(a), Some(cur));
                                 self.osd_state.trigger_ab_loop(Some(a), Some(cur));
                             } else {
-                                self.osd_state.trigger_notice("[!] B 点时间需大于 A 点");
+                                self.osd_state
+                                    .trigger_notice(self.i18n().notice_ab_need_b_gt_a());
                             }
                         }
                         (Some(_), Some(_)) => {
@@ -1820,13 +1836,13 @@ impl App {
                 let name = self
                     .subtitle_state
                     .active_track_name()
-                    .unwrap_or_else(|| "已加载".to_string());
+                    .unwrap_or_default();
                 self.osd_state
-                    .trigger_notice(format!("[SUB] {} ({} 条)", name, count));
+                    .trigger_notice(self.i18n().sub_loaded_notice(&name, count));
             }
             Err(err) => {
-                log::warn!("加载外挂字幕失败: {}", err);
-                self.osd_state.trigger_notice(err);
+                log::warn!("加载外挂字幕失败: {:?}", err);
+                self.osd_state.trigger_notice(err.format_message(self.i18n()));
             }
         }
     }
@@ -1836,10 +1852,8 @@ impl App {
         self.subtitle_state.delay_secs = next.clamp(-60.0, 60.0);
         self.subtitle_state.invalidate_cache();
         let ms = (self.subtitle_state.delay_secs * 1000.0).round() as i64;
-        self.osd_state.trigger_notice(format!(
-            "[SUB] 字幕延迟: {:+.2}s ({:+}ms)",
-            self.subtitle_state.delay_secs, ms
-        ));
+        self.osd_state
+            .trigger_notice(self.i18n().sub_delay_notice(self.subtitle_state.delay_secs, ms));
     }
 
     /// 按当前视频 PTS 渲染外挂字幕；无字幕或与上一帧内容一致时零开销跳过

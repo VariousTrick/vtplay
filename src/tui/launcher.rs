@@ -199,7 +199,9 @@ impl Launcher {
                 KeyCode::Enter => {
                     let trimmed = input.trim();
                     if trimmed.is_empty() {
-                        *err_msg = Some("请输入有效的媒体流 URL 或文件路径".into());
+                        let msg = crate::i18n::I18n(self.settings.language.resolve())
+                            .tr("launcher.net_invalid_input");
+                        *err_msg = Some(msg.into());
                     } else {
                         return Ok(KeyOutcome::Launch(LaunchTarget::single(
                             trimmed.to_string(),
@@ -319,7 +321,7 @@ impl Launcher {
                     KeyCode::Backspace | KeyCode::Left => {
                         if let Some(parent) = current_dir.parent() {
                             let parent_buf = parent.to_path_buf();
-                            let new_entries = Self::read_directory(&parent_buf);
+                            let new_entries = Self::read_directory(&parent_buf, self.settings.language.resolve());
                             *current_dir = parent_buf;
                             *entries = new_entries;
                             *selected = 0;
@@ -331,7 +333,7 @@ impl Launcher {
                             let item = &entries[*selected];
                             if item.is_dir {
                                 let new_dir = item.path.clone();
-                                let new_entries = Self::read_directory(&new_dir);
+                                let new_entries = Self::read_directory(&new_dir, self.settings.language.resolve());
                                 *current_dir = new_dir;
                                 *entries = new_entries;
                                 *selected = 0;
@@ -452,10 +454,10 @@ impl Launcher {
                         self.screen = LauncherScreen::MainMenu { selected: 3 };
                     }
                     KeyCode::Up | KeyCode::Char('k') => {
-                        *selected = if *selected == 0 { 12 } else { *selected - 1 };
+                        *selected = if *selected == 0 { 13 } else { *selected - 1 };
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
-                        *selected = (*selected + 1) % 13;
+                        *selected = (*selected + 1) % 14;
                     }
                     KeyCode::Left => {
                         if *selected == 3 {
@@ -498,6 +500,10 @@ impl Launcher {
                             *saved_notice = true;
                         } else if *selected == 11 {
                             self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
+                            let _ = self.settings.save();
+                            *saved_notice = true;
+                        } else if *selected == 12 {
+                            self.settings.language = self.settings.language.cycle(false);
                             let _ = self.settings.save();
                             *saved_notice = true;
                         } else if *selected == 2 {
@@ -557,7 +563,10 @@ impl Launcher {
                             11 => {
                                 self.settings.osd_seek_percent = !self.settings.osd_seek_percent;
                             }
-                            12 => {}
+                            12 => {
+                                self.settings.language = self.settings.language.cycle(true);
+                            }
+                            13 => {}
                             _ => {}
                         }
                         let _ = self.settings.save();
@@ -580,7 +589,7 @@ impl Launcher {
             }
             1 => {
                 let current_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                let entries = Self::read_directory(&current_dir);
+                let entries = Self::read_directory(&current_dir, self.settings.language.resolve());
                 self.screen = LauncherScreen::FileBrowser {
                     current_dir,
                     entries,
@@ -609,14 +618,15 @@ impl Launcher {
         Ok(KeyOutcome::Continue)
     }
 
-    fn read_directory(dir: &Path) -> Vec<DirEntryItem> {
+    fn read_directory(dir: &Path, lang: crate::i18n::Lang) -> Vec<DirEntryItem> {
+        let i18n = crate::i18n::I18n(lang);
         let mut result = Vec::new();
 
         if let Some(parent) = dir.parent() {
             result.push(DirEntryItem {
                 is_dir: true,
                 is_parent: true,
-                name: ".. (返回上一级目录)".into(),
+                name: i18n.tr("launcher.browser_parent_dir").into(),
                 path: parent.to_path_buf(),
                 size_str: "-".into(),
             });
@@ -645,7 +655,7 @@ impl Launcher {
                         is_parent: false,
                         name: format!("{name}/"),
                         path,
-                        size_str: "<目录>".into(),
+                        size_str: i18n.tr("launcher.browser_dir_tag").into(),
                     });
                 } else if ft.is_file() {
                     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
