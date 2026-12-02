@@ -76,6 +76,9 @@ cargo build --release
 ./target/release/vtplay /path/to/video.mp4 -m half-block --hwdec no --start 120
 ```
 
+> **💡 播放 HDR 视频画面发灰？**
+> 终端与终端图形协议目前仅支持 8-bit SDR 显示。遇到 HDR10（PQ / BT.2020）片源发灰时，可直接套用外部 `HDR-to-SDR` `.cube` 3D LUT（推荐从 [HDR-to-SDR-LUTs_YouTube](https://github.com/Animesh-Does-Code/HDR-to-SDR-LUTs_YouTube) 获取，例如 `1000nits_HDR-to-SDR.cube` 放入 `~/.config/vtplay/luts/`），随后在命令行加 `--lut ~/.config/vtplay/luts/1000nits_HDR-to-SDR.cube` 或播放中按 `C` 键选择即可（切回普通 SDR 片源时按 `c` 恢复「原画」）。
+
 完整命令行参数、优先级与 `yazi` 原位播放配置请查阅 **[CLI.md](CLI.md)**，全部快捷键与 `config.toml` 自定义说明请查阅 **[KEYBINDINGS.md](KEYBINDINGS.md)**。
 
 ---

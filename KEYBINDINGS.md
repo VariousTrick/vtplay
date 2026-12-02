@@ -53,7 +53,7 @@
 
 ## 三、 配置文件说明 (`~/.config/vtplay/config.toml`)
 
-可直接在启动器主菜单进入 **设置**（分为 **[1] 播放器设置** 与 **[2] 按键配置** 两个独立分类，支持 `Tab` / `1` / `2` 切换）调整常用项并保存，或执行 `vtplay --dump-config > ~/.config/vtplay/config.toml` 导出默认配置模板。程序已内置全部默认值，只需保留或取消注释你想修改的项即可；将 `.cube` 3D LUT 调色文件放入 `~/.config/vtplay/luts/` 目录后，播放中按 `c` 键即可按需懒加载并轮切（或通过 `--lut <FILE>` 指定）：
+可直接在启动器主菜单进入 **设置**（分为 **[1] 播放器设置** 与 **[2] 按键配置** 两个独立分类，支持 `Tab` / `1` / `2` 切换）调整常用项并保存，或执行 `vtplay --dump-config > ~/.config/vtplay/config.toml` 导出默认配置模板。程序已内置全部默认值，只需保留或取消注释你想修改的项即可；将 `.cube` 3D LUT 调色文件放入 `~/.config/vtplay/luts/` 目录后，播放中按 `c` / `C` 键即可按需懒加载并切换（或通过 `--lut <FILE>` 指定；若播放 **HDR 视频画面发灰**，可从 [HDR-to-SDR-LUTs_YouTube](https://github.com/Animesh-Does-Code/HDR-to-SDR-LUTs_YouTube) 放入如 `1000nits_HDR-to-SDR.cube` 即可直接校色，播普通 SDR 时再切回「原画」）：
 
 ```toml
 [general]
