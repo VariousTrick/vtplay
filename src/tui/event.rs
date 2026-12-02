@@ -65,6 +65,8 @@ pub enum PlayerAction {
     AbLoop,
     /// 弹出时间输入框精确跳转 (默认 g)
     GotoTime,
+    /// 弹出播放中命令输入窗口 (默认 :)
+    CommandPrompt,
     /// 播放倍速调节（相对增减，如 speed +0.1 / speed -0.1）
     AdjustSpeed(f32),
     /// 直接定速（如 speed =2.0 / speed =0.5）
@@ -313,6 +315,7 @@ pub fn parse_action(spec: &str) -> Option<PlayerAction> {
         "prev" => Some(PlayerAction::PrevTrack),
         "ab-loop" => Some(PlayerAction::AbLoop),
         "goto-time" => Some(PlayerAction::GotoTime),
+        "command" | "cmd" => Some(PlayerAction::CommandPrompt),
         "sub-toggle" | "subtitle" => Some(PlayerAction::ToggleSubtitles),
         "sub-menu" | "subtitles" => Some(PlayerAction::ToggleSubMenu),
         "sub-delay-earlier" => Some(PlayerAction::SubDelayEarlier),
@@ -379,6 +382,7 @@ pub fn format_action(action: PlayerAction) -> String {
         PlayerAction::PrevTrack => "prev".to_string(),
         PlayerAction::AbLoop => "ab-loop".to_string(),
         PlayerAction::GotoTime => "goto-time".to_string(),
+        PlayerAction::CommandPrompt => "command".to_string(),
         PlayerAction::AdjustSpeed(d) if d >= 0.0 => format!("speed +{d:.2}"),
         PlayerAction::AdjustSpeed(d) => format!("speed {d:.2}"),
         PlayerAction::SetSpeed(s) => format!("speed ={s:.2}"),
@@ -446,6 +450,7 @@ pub fn describe_action(action: PlayerAction, lang: Lang) -> String {
         PlayerAction::PrevTrack => i18n.tr("key.prev").to_string(),
         PlayerAction::AbLoop => i18n.tr("key.ab_loop").to_string(),
         PlayerAction::GotoTime => i18n.tr("key.goto_time").to_string(),
+        PlayerAction::CommandPrompt => i18n.tr("key.command_prompt").to_string(),
         PlayerAction::AdjustSpeed(d) if d >= 0.0 => {
             i18n.tr_fmt("key.speed_pos", &[("val", &format!("{d:.2}"))])
         }
@@ -539,6 +544,7 @@ impl Default for KeyMap {
             // 释放出来的 l 与 [/] 留给 A-B 循环与倍速（默认步进 ±0.10x）
             (KeyCombo::new(Char('l')), PlayerAction::AbLoop),
             (KeyCombo::new(Char('g')), PlayerAction::GotoTime),
+            (KeyCombo::new(Char(':')), PlayerAction::CommandPrompt),
             (KeyCombo::new(Char('[')), PlayerAction::SpeedDown),
             (KeyCombo::new(Char(']')), PlayerAction::SpeedUp),
             (KeyCombo::new(Char('s')), PlayerAction::ToggleSubtitles),
@@ -610,6 +616,37 @@ impl KeyMap {
             .map(|(k, a)| (k, describe_action(a, lang)))
             .collect()
     }
+}
+
+pub fn complete_command_prefix(prefix: &str) -> Option<&'static str> {
+    const COMMANDS: &[&str] = &[
+        "seek",
+        "speed",
+        "volume",
+        "goto",
+        "mode",
+        "hwdec",
+        "sub",
+        "sub-delay",
+        "lut",
+        "rotate",
+        "flip-h",
+        "flip-v",
+        "ab-loop",
+        "playlist",
+        "pause",
+        "mute",
+        "osd",
+        "bottom-bar",
+        "help",
+        "reset",
+        "quit",
+    ];
+    let lower = prefix.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    COMMANDS.iter().copied().find(|c| c.starts_with(&lower))
 }
 
 /// 拖放 / Bracketed Paste 解析出的媒体与字幕路径
@@ -758,5 +795,13 @@ mod tests {
             km.resolve(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::SHIFT)),
             PlayerAction::ToggleHelp
         );
+        assert_eq!(
+            km.resolve(KeyEvent::new(KeyCode::Char(':'), KeyModifiers::SHIFT)),
+            PlayerAction::CommandPrompt
+        );
+        assert_eq!(complete_command_prefix("se"), Some("seek"));
+        assert_eq!(complete_command_prefix("go"), Some("goto"));
+        assert_eq!(complete_command_prefix("hw"), Some("hwdec"));
+        assert_eq!(complete_command_prefix("zzz"), None);
     }
 }

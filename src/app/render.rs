@@ -38,10 +38,17 @@ impl App {
         cur_term_h: u16,
         out_writer: &mut W,
     ) -> Result<()> {
+        let kitty_mask = self.render_engine.current_mode() == RenderMode::Kitty;
         if self.osd_state.show_help {
             let help_rows = self.settings.keymap.help_rows(self.lang);
-            let help_str =
-                OsdState::render_help_overlay(avail_w, cur_term_h, &help_rows, self.lang);
+            let help_str = OsdState::render_help_overlay(
+                avail_w,
+                cur_term_h,
+                &help_rows,
+                self.osd_state.help_scroll,
+                kitty_mask,
+                self.lang,
+            );
             out_writer.write_all(help_str.as_bytes())?;
         }
         if self.osd_state.show_lut_menu {
@@ -52,6 +59,7 @@ impl App {
                 &items,
                 active_idx,
                 self.osd_state.lut_cursor,
+                kitty_mask,
                 self.lang,
             );
             out_writer.write_all(lut_str.as_bytes())?;
@@ -63,6 +71,7 @@ impl App {
                 cur_term_h,
                 &items,
                 self.subtitle_state.menu_cursor,
+                kitty_mask,
                 self.lang,
             );
             out_writer.write_all(sub_str.as_bytes())?;

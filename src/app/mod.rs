@@ -44,6 +44,8 @@ pub struct App {
     auto_mode: bool,
     session_loop_mode: LoopMode,
     cached_cell_px: Option<(u32, u32)>,
+    command_history: Vec<String>,
+    command_history_idx: Option<usize>,
 }
 
 impl App {
@@ -190,6 +192,8 @@ impl App {
             auto_mode,
             session_loop_mode,
             cached_cell_px: None,
+            command_history: Vec::new(),
+            command_history_idx: None,
         }
     }
 

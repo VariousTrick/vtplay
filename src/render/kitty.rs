@@ -133,7 +133,7 @@ impl KittyRenderer {
 
         write!(
             writer,
-            "\x1b[{start_row};{start_col}H\x1b_Ga=T,t=s,f=24,s={},v={},c={},r={},z=-1,C=1,q=2;{b64_name}\x1b\\",
+            "\x1b[{start_row};{start_col}H\x1b_Ga=T,t=s,f=24,s={},v={},c={},r={},z=-2,C=1,q=2;{b64_name}\x1b\\",
             frame.width, frame.height, layout.render_cols, layout.render_rows
         )?;
 
@@ -171,7 +171,7 @@ impl KittyRenderer {
             if is_first {
                 write!(
                     writer,
-                    "\x1b_Ga=T,f=24,s={img_w},v={img_h},c={render_cols},r={render_rows},z=-1,C=1,q=2,m={m_flag};"
+                    "\x1b_Ga=T,f=24,s={img_w},v={img_h},c={render_cols},r={render_rows},z=-2,C=1,q=2,m={m_flag};"
                 )?;
                 is_first = false;
             } else {

@@ -1,8 +1,10 @@
 // 应用输入处理与动作分发模块（弹窗键盘拦截、拖拽导入、快捷键动作响应）
 use super::App;
+use crate::config::{HwdecMode, RenderMode};
 use crate::core::pipeline::PlaybackPipeline;
 use crate::error::Result;
 use crate::render::transform::VideoTransform;
+use crate::tui::event::{complete_command_prefix, parse_action};
 use crate::tui::{
     FavoritesManager, LoopMode, PlayerAction, PlaylistEntry, PlaylistTab, drain_actions,
     drain_raw_inputs, drain_raw_keys, parse_single_path_input, parse_time_input,
@@ -21,6 +23,10 @@ impl App {
         current_url: &str,
         writer: &mut W,
     ) -> Result<bool> {
+        if self.osd_state.show_help {
+            self.handle_help_keys(writer)?;
+            return Ok(false);
+        }
         if self.subtitle_state.show_menu {
             self.handle_sub_menu_keys(writer)?;
             return Ok(false);
@@ -28,6 +34,9 @@ impl App {
         if self.osd_state.show_lut_menu {
             self.handle_lut_menu_keys(writer)?;
             return Ok(false);
+        }
+        if self.osd_state.command_input.is_some() {
+            return self.handle_command_input(pipeline, current_url, writer);
         }
         if self.osd_state.goto_input.is_some() {
             self.handle_goto_input(pipeline)?;
@@ -76,6 +85,37 @@ impl App {
             "\x1b_Ga=d,d=A,q=2\x1b\\\x1b_Ga=d,d=a,q=2\x1b\\\x1b[2J"
         )?;
         writer.flush()?;
+        Ok(())
+    }
+
+    fn handle_help_keys<W: Write>(&mut self, writer: &mut W) -> Result<()> {
+        let keys = drain_raw_keys(Duration::from_millis(1))?;
+        let total = self.settings.keymap.help_rows(self.lang).len();
+        let (_, term_h) = terminal::size().unwrap_or((120, 40));
+        let max_rows = (term_h as usize).saturating_sub(7).max(4);
+        let max_scroll = total.saturating_sub(max_rows);
+        for key in keys {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::F(1) | KeyCode::Char('q') => {
+                    self.osd_state.show_help = false;
+                    self.clear_kitty_and_screen(false, writer)?;
+                    break;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.osd_state.help_scroll = self.osd_state.help_scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.osd_state.help_scroll = (self.osd_state.help_scroll + 1).min(max_scroll);
+                }
+                KeyCode::PageUp => {
+                    self.osd_state.help_scroll = self.osd_state.help_scroll.saturating_sub(6);
+                }
+                KeyCode::PageDown => {
+                    self.osd_state.help_scroll = (self.osd_state.help_scroll + 6).min(max_scroll);
+                }
+                _ => {}
+            }
+        }
         Ok(())
     }
 
@@ -176,6 +216,236 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        Ok(())
+    }
+
+    fn handle_command_input<W: Write>(
+        &mut self,
+        pipeline: &PlaybackPipeline,
+        current_url: &str,
+        writer: &mut W,
+    ) -> Result<bool> {
+        let (keys, pastes) = drain_raw_inputs(Duration::from_millis(1))?;
+        for pasted in pastes {
+            if let Some(buf) = &mut self.osd_state.command_input {
+                let clean = pasted.trim();
+                if !clean.is_empty() && buf.len() + clean.len() <= 512 {
+                    buf.push_str(clean);
+                }
+            }
+        }
+        let mut mode_changed = false;
+        for key in keys {
+            match key.code {
+                KeyCode::Esc => {
+                    self.osd_state.command_input = None;
+                    self.command_history_idx = None;
+                    self.needs_paused_redraw = true;
+                    break;
+                }
+                KeyCode::Tab => {
+                    if let Some(buf) = &mut self.osd_state.command_input {
+                        if !buf.contains(' ') {
+                            if let Some(full) = complete_command_prefix(buf) {
+                                *buf = format!("{full} ");
+                            }
+                        }
+                    }
+                }
+                KeyCode::Up => {
+                    if !self.command_history.is_empty() {
+                        let next_idx = match self.command_history_idx {
+                            None => self.command_history.len() - 1,
+                            Some(i) => i.saturating_sub(1),
+                        };
+                        self.command_history_idx = Some(next_idx);
+                        self.osd_state.command_input =
+                            Some(self.command_history[next_idx].clone());
+                    }
+                }
+                KeyCode::Down => {
+                    if let Some(idx) = self.command_history_idx {
+                        if idx + 1 < self.command_history.len() {
+                            let next_idx = idx + 1;
+                            self.command_history_idx = Some(next_idx);
+                            self.osd_state.command_input =
+                                Some(self.command_history[next_idx].clone());
+                        } else {
+                            self.command_history_idx = None;
+                            self.osd_state.command_input = Some(String::new());
+                        }
+                    }
+                }
+                KeyCode::Enter => {
+                    self.command_history_idx = None;
+                    if let Some(raw) = self.osd_state.command_input.take() {
+                        let cmd = raw.trim().to_string();
+                        self.needs_paused_redraw = true;
+                        if !cmd.is_empty() {
+                            if self.command_history.last().map(String::as_str) != Some(cmd.as_str())
+                            {
+                                self.command_history.push(cmd.clone());
+                                if self.command_history.len() > 50 {
+                                    self.command_history.remove(0);
+                                }
+                            }
+                            self.execute_command(
+                                &cmd,
+                                pipeline,
+                                current_url,
+                                writer,
+                                &mut mode_changed,
+                            )?;
+                        }
+                    }
+                    break;
+                }
+                KeyCode::Backspace => {
+                    self.command_history_idx = None;
+                    if let Some(buf) = &mut self.osd_state.command_input {
+                        buf.pop();
+                    }
+                }
+                KeyCode::Char(c) if !c.is_control() => {
+                    self.command_history_idx = None;
+                    if let Some(buf) = &mut self.osd_state.command_input {
+                        if buf.len() < 512 {
+                            buf.push(c);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(mode_changed)
+    }
+
+    fn execute_command<W: Write>(
+        &mut self,
+        cmd: &str,
+        pipeline: &PlaybackPipeline,
+        current_url: &str,
+        writer: &mut W,
+        mode_changed: &mut bool,
+    ) -> Result<()> {
+        let mut parts = cmd.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let arg = parts.next().map(str::trim).filter(|s| !s.is_empty());
+
+        match name.as_str() {
+            "goto" | "seek-to" => {
+                let Some(ts) = arg.and_then(parse_time_input) else {
+                    self.osd_state
+                        .trigger_notice(self.i18n().notice_invalid_time());
+                    return Ok(());
+                };
+                let max_target = (pipeline.duration() - 0.5).max(0.0);
+                let target = ts.clamp(0.0, max_target);
+                self.last_seek_at = Some(Instant::now());
+                self.current_seek_gen += 1;
+                self.pending_seek_snap = true;
+                self.clock.seek_to(target);
+                let _ = pipeline.seek(target, self.current_seek_gen, target);
+                self.osd_state.current_secs = target;
+                self.osd_state.trigger_seek(0);
+                return Ok(());
+            }
+            "mode" => {
+                let Some(m) = arg.and_then(|s| match s.to_ascii_lowercase().as_str() {
+                    "kitty" => Some(RenderMode::Kitty),
+                    "sixel" => Some(RenderMode::Sixel),
+                    "sextant" => Some(RenderMode::Sextant),
+                    "half-block" | "halfblock" => Some(RenderMode::HalfBlock),
+                    "braille" => Some(RenderMode::Braille),
+                    "ascii" => Some(RenderMode::Ascii),
+                    _ => None,
+                }) else {
+                    self.osd_state
+                        .trigger_notice(self.i18n().tr_fmt("notice.unknown_command", &[("cmd", cmd)]));
+                    return Ok(());
+                };
+                self.render_engine.set_mode(m);
+                self.osd_state.kitty_shm = self.render_engine.is_kitty_shm_enabled();
+                self.osd_state.mode = m;
+                *mode_changed = true;
+                self.needs_paused_redraw = true;
+                self.osd_state.trigger_mode(m);
+                self.clear_kitty_and_screen(true, writer)?;
+                return Ok(());
+            }
+            "hwdec" => {
+                let Some(next_mode) = arg.and_then(HwdecMode::from_str) else {
+                    self.osd_state
+                        .trigger_notice(self.i18n().tr_fmt("notice.unknown_command", &[("cmd", cmd)]));
+                    return Ok(());
+                };
+                let cur_pts = pipeline
+                    .current_audio_pts()
+                    .unwrap_or_else(|| self.clock.current_time());
+                self.current_seek_gen += 1;
+                self.pending_seek_snap = true;
+                self.config.hwdec = Some(next_mode);
+                self.config.no_hwaccel = next_mode == HwdecMode::No;
+                pipeline.switch_hwdec(next_mode, cur_pts, self.current_seek_gen);
+                let label = next_mode.display_name(self.lang);
+                self.osd_state.trigger_notice(format!("[H/W] {label}"));
+                return Ok(());
+            }
+            "sub" => {
+                if let Some(a) = arg {
+                    if a.eq_ignore_ascii_case("off") || a.eq_ignore_ascii_case("none") {
+                        self.subtitle_state.disable_track();
+                        self.needs_paused_redraw = true;
+                        self.osd_state
+                            .trigger_notice(self.i18n().sub_disabled_notice());
+                    } else if let Some(path) = parse_single_path_input(a) {
+                        self.load_external_subtitle(&path);
+                    } else {
+                        self.osd_state
+                            .trigger_notice(self.i18n().sub_enter_valid_path());
+                    }
+                    return Ok(());
+                }
+            }
+            "lut" => {
+                if let Some(a) = arg {
+                    let q = a.to_ascii_lowercase();
+                    let (items, _) = self.render_engine.lut_list_items();
+                    let idx_opt = if q == "off" || q == "none" || q == "original" {
+                        Some(0)
+                    } else {
+                        items.iter().position(|it| it.to_ascii_lowercase().contains(&q))
+                    };
+                    if let Some(idx) = idx_opt {
+                        match self.render_engine.select_filter_index(idx) {
+                            Ok((label, hue, is_original)) => {
+                                self.needs_paused_redraw = true;
+                                self.osd_state.filter_label =
+                                    if is_original { None } else { Some(label.clone()) };
+                                self.osd_state.trigger_filter(label, hue);
+                            }
+                            Err(_) => {
+                                self.osd_state
+                                    .trigger_notice(self.i18n().notice_lut_failed());
+                            }
+                        }
+                    } else {
+                        self.osd_state
+                            .trigger_notice(self.i18n().tr_fmt("notice.lut_not_found", &[("name", a)]));
+                    }
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(action) = parse_action(cmd) {
+            let _ =
+                self.dispatch_player_action(action, pipeline, current_url, writer, mode_changed)?;
+        } else {
+            self.osd_state
+                .trigger_notice(self.i18n().tr_fmt("notice.unknown_command", &[("cmd", cmd)]));
         }
         Ok(())
     }
@@ -476,7 +746,11 @@ impl App {
             PlayerAction::ToggleSubtitles => self.handle_toggle_subtitles(),
             PlayerAction::ToggleSubMenu => {
                 self.subtitle_state.show_menu = !self.subtitle_state.show_menu;
-                if self.subtitle_state.show_menu {
+                if self.osd_state.show_help {
+            self.handle_help_keys(writer)?;
+            return Ok(false);
+        }
+        if self.subtitle_state.show_menu {
                     self.osd_state.show_help = false;
                     self.osd_state.show_lut_menu = false;
                     self.subtitle_state.menu_cursor = if self.subtitle_state.is_active() {
@@ -534,7 +808,12 @@ impl App {
             PlayerAction::ToggleBottomBar => self.osd_state.toggle_bottom_bar(),
             PlayerAction::ToggleHelp => {
                 self.osd_state.show_help = !self.osd_state.show_help;
-                if !self.osd_state.show_help {
+                if self.osd_state.show_help {
+                    self.osd_state.help_scroll = 0;
+                    self.osd_state.show_lut_menu = false;
+                    self.subtitle_state.show_menu = false;
+                    self.needs_paused_redraw = true;
+                } else {
                     self.clear_kitty_and_screen(false, writer)?;
                 }
             }
@@ -554,6 +833,11 @@ impl App {
             }
             PlayerAction::GotoTime => {
                 self.osd_state.goto_input = Some(String::new());
+                self.needs_paused_redraw = true;
+            }
+            PlayerAction::CommandPrompt => {
+                self.osd_state.command_input = Some(String::new());
+                self.command_history_idx = None;
                 self.needs_paused_redraw = true;
             }
             PlayerAction::AbLoop => self.handle_ab_loop(pipeline),

@@ -15,6 +15,7 @@ const KITTY_TOAST_ID: u32 = 9002;
 pub const C_RESET: &str = "\x1b[0m";
 pub const C_BAR_BG: &str = "\x1b[48;2;18;20;26m"; // 统一下底栏深色背景 (#12141a)
 pub const C_BADGE_BG: &str = "\x1b[48;2;32;36;48m"; // 徽章微高亮背景 (#202430)
+pub const C_BORDER: &str = "\x1b[38;2;69;71;90m"; // 弹窗边框灰 (#45475a)
 
 // 文字与高亮
 pub const C_TEXT_MAIN: &str = "\x1b[1;38;2;230;235;245m"; // 高亮纯白主文字 (#e6ebf5)
@@ -97,6 +98,9 @@ pub struct OsdState {
     /// 是否开启快捷键帮助浮层（按 ? 或 F1 键呼出）
     pub show_help: bool,
 
+    /// 快捷键帮助浮层当前滚动偏移
+    pub help_scroll: usize,
+
     /// 是否开启 LUT 列表选择浮层（按 C 键呼出）
     pub show_lut_menu: bool,
 
@@ -117,6 +121,9 @@ pub struct OsdState {
 
     /// 精确跳转时间输入缓冲 (Some 表示处于 g 键输入弹窗状态)
     pub goto_input: Option<String>,
+
+    /// 播放中命令输入缓冲 (Some 表示处于 : 命令窗口状态)
+    pub command_input: Option<String>,
 
     /// 跨目录手动加载字幕路径输入缓冲
     pub sub_path_input: Option<String>,
@@ -178,6 +185,7 @@ impl Default for OsdState {
             show_bottom_bar: false,
             show_stats: false,
             show_help: false,
+            help_scroll: 0,
             show_lut_menu: false,
             lut_cursor: 0,
             filter_label: None,
@@ -185,6 +193,7 @@ impl Default for OsdState {
             speed: 1.0,
             ab_loop: (None, None),
             goto_input: None,
+            command_input: None,
             sub_path_input: None,
             sub_confirm_prompt: None,
             active_popup: None,
@@ -353,7 +362,8 @@ impl OsdState {
 
         let active_toast = self.active_popup.as_ref().map(|p| p.kind.clone());
         let is_seek = matches!(active_toast, Some(OsdPopupKind::Seek { .. }));
-        let show_bottom = self.goto_input.is_some()
+        let show_bottom = self.command_input.is_some()
+            || self.goto_input.is_some()
             || self.sub_path_input.is_some()
             || self.sub_confirm_prompt.is_some()
             || self.show_bottom_bar
@@ -413,7 +423,13 @@ impl OsdState {
             let _ = write!(out, "{C_RESET}\x1b[{term_h};1H\x1b[2K");
 
             let i18n = I18n(self.lang);
-            if let Some(buf) = &self.sub_path_input {
+            if let Some(buf) = &self.command_input {
+                let hint = i18n.tr("osd.cmd_hint");
+                let _ = write!(
+                    out,
+                    " {C_CYAN}:{C_RESET} {C_TEXT_MAIN}{buf}_{C_RESET}   {C_TEXT_DIM}{hint}{C_RESET}"
+                );
+            } else if let Some(buf) = &self.sub_path_input {
                 let prompt = i18n.osd_sub_path_prompt();
                 let hint = i18n.osd_sub_path_hint();
                 let reserved = str_width(prompt) + str_width(hint) + 10;
@@ -869,35 +885,53 @@ impl OsdState {
         term_w: u16,
         term_h: u16,
         rows: &[(String, String)],
+        scroll: usize,
+        kitty_mask: bool,
         lang: Lang,
     ) -> String {
         let i18n = I18n(lang);
-        let mut out = String::with_capacity(2048);
-        let max_rows = (term_h as usize).saturating_sub(5).max(4);
-        let start_col = if term_w > 66 { (term_w - 64) / 2 } else { 2 };
+        let box_w = (term_w as usize).saturating_sub(4).clamp(32, 66);
+        let inner_w = box_w.saturating_sub(2);
+        let max_rows = (term_h as usize).saturating_sub(7).max(4);
+        let total = rows.len();
+        let max_scroll = total.saturating_sub(max_rows);
+        let eff_scroll = scroll.min(max_scroll);
 
-        let _ = write!(
-            out,
-            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} {} {C_RESET}",
-            i18n.osd_help_title()
-        );
-        let _ = write!(
-            out,
-            "\x1b[3;{start_col}H{C_TEXT_MUTED} {}{C_RESET}",
-            i18n.osd_help_hint()
-        );
+        let key_w = 16usize.min(inner_w / 3);
+        let desc_w = inner_w.saturating_sub(key_w + 3);
+        let body_lines: Vec<(String, &str, &str)> = rows
+            .iter()
+            .skip(eff_scroll)
+            .take(max_rows)
+            .map(|(key, desc)| {
+                let k_pad = pad_to_width(key, key_w);
+                let d_pad = pad_to_width(desc, desc_w);
+                let content = format!(
+                    " {C_YELLOW}{k_pad}{C_RESET}{C_BAR_BG} {C_TEXT_MAIN}{d_pad} "
+                );
+                (content, C_BAR_BG, C_TEXT_MAIN)
+            })
+            .collect();
 
-        for (i, (key, desc)) in rows.iter().take(max_rows).enumerate() {
-            let row_y = 5 + i;
-            if row_y >= term_h as usize {
-                break;
-            }
-            let _ = write!(
-                out,
-                "\x1b[{row_y};{start_col}H{C_BAR_BG} {C_YELLOW}{key:<16}{C_RESET}{C_BAR_BG} {C_TEXT_MAIN}{desc:<30}{C_RESET}"
-            );
-        }
-        out
+        let footer_info = if total > max_rows {
+            format!(
+                " {}/{} [↑/↓] ",
+                (eff_scroll + body_lines.len()).min(total),
+                total
+            )
+        } else {
+            String::new()
+        };
+        Self::render_modal_box(
+            term_w,
+            term_h,
+            box_w,
+            i18n.osd_help_title(),
+            i18n.osd_help_hint(),
+            &body_lines,
+            &footer_info,
+            kitty_mask,
+        )
     }
 
     /// 渲染 LUT 列表选择浮层（内置预设 + ~/.config/vtplay/luts/*.cube）
@@ -907,6 +941,7 @@ impl OsdState {
         items: &[String],
         active_idx: usize,
         cursor_idx: usize,
+        kitty_mask: bool,
         lang: Lang,
     ) -> String {
         let i18n = I18n(lang);
@@ -917,7 +952,15 @@ impl OsdState {
             .enumerate()
             .map(|(i, s)| (s.clone(), i == active_idx))
             .collect();
-        Self::render_list_overlay(term_w, term_h, &title, hint, &tagged, cursor_idx)
+        Self::render_list_overlay(
+            term_w,
+            term_h,
+            &title,
+            hint,
+            &tagged,
+            cursor_idx,
+            kitty_mask,
+        )
     }
 
     /// 渲染外挂字幕选择浮层（同目录 .srt 列表 + 关闭字幕）
@@ -926,12 +969,13 @@ impl OsdState {
         term_h: u16,
         items: &[(String, bool)],
         cursor_idx: usize,
+        kitty_mask: bool,
         lang: Lang,
     ) -> String {
         let i18n = I18n(lang);
         let title = i18n.sub_menu_title(items.len());
         let hint = i18n.sub_menu_hint();
-        Self::render_list_overlay(term_w, term_h, &title, hint, items, cursor_idx)
+        Self::render_list_overlay(term_w, term_h, &title, hint, items, cursor_idx, kitty_mask)
     }
 
     fn render_list_overlay(
@@ -941,25 +985,11 @@ impl OsdState {
         hint: &str,
         items: &[(String, bool)],
         cursor_idx: usize,
+        kitty_mask: bool,
     ) -> String {
-        let mut out = String::with_capacity(2048);
-        let max_rows = (term_h as usize).saturating_sub(6).max(4);
-        let box_w = 56usize;
-        let start_col = if term_w as usize > box_w + 4 {
-            (term_w - box_w as u16) / 2
-        } else {
-            2
-        };
-
-        let _ = write!(
-            out,
-            "\x1b[2;{start_col}H{C_BADGE_BG}{C_CYAN} {title} {C_RESET}"
-        );
-        let _ = write!(
-            out,
-            "\x1b[3;{start_col}H{C_TEXT_MUTED} {hint}{C_RESET}"
-        );
-
+        let box_w = (term_w as usize).saturating_sub(4).clamp(32, 58);
+        let inner_w = box_w.saturating_sub(2);
+        let max_rows = (term_h as usize).saturating_sub(7).max(4);
         let total = items.len();
         let scroll = if cursor_idx >= max_rows {
             (cursor_idx + 1).saturating_sub(max_rows)
@@ -967,26 +997,129 @@ impl OsdState {
             0
         };
 
-        for (vis_i, idx) in (scroll..total).take(max_rows).enumerate() {
-            let row_y = 5 + vis_i;
-            if row_y >= term_h as usize {
+        let body_lines: Vec<(String, &str, &str)> = (scroll..total)
+            .take(max_rows)
+            .map(|idx| {
+                let (item, is_active) = &items[idx];
+                let is_cursor = idx == cursor_idx;
+                let prefix = if is_cursor { ">" } else { " " };
+                let mark = if *is_active { "*" } else { " " };
+                let bg = if is_cursor { C_BADGE_BG } else { C_BAR_BG };
+                let fg = if *is_active {
+                    C_GREEN
+                } else if is_cursor {
+                    C_YELLOW
+                } else {
+                    C_TEXT_MAIN
+                };
+                let line = format!("{prefix} {mark} {item}");
+                let padded = pad_to_width(&line, inner_w.saturating_sub(2));
+                (format!(" {padded} "), bg, fg)
+            })
+            .collect();
+
+        let footer_info = if total > max_rows {
+            format!(" {}/{} ", cursor_idx + 1, total)
+        } else {
+            String::new()
+        };
+        Self::render_modal_box(
+            term_w,
+            term_h,
+            box_w,
+            title,
+            hint,
+            &body_lines,
+            &footer_info,
+            kitty_mask,
+        )
+    }
+
+    /// 绘制带实心深色背景与边框的居中浮层弹窗，避免底层视频画面透出干扰阅读
+    #[allow(clippy::too_many_arguments)]
+    fn render_modal_box(
+        term_w: u16,
+        term_h: u16,
+        box_w: usize,
+        title: &str,
+        hint: &str,
+        body_lines: &[(String, &str, &str)],
+        footer_info: &str,
+        kitty_mask: bool,
+    ) -> String {
+        let mut out = String::with_capacity(3072);
+        let inner_w = box_w.saturating_sub(2);
+        let start_col = if term_w as usize > box_w + 2 {
+            (term_w as usize - box_w) / 2 + 1
+        } else {
+            1
+        };
+        let box_h = 5 + body_lines.len();
+        let top_row = if term_h as usize > box_h + 2 {
+            (term_h as usize - box_h) / 2 + 1
+        } else {
+            1
+        };
+
+        if kitty_mask {
+            // Kitty z=-1 实心底板（1x1 #12141a RGB 像素 "EhQa"），压在视频 z=-2 之上、前景文字之下
+            let mask_rows = box_h.min(term_h as usize);
+            let _ = write!(
+                out,
+                "\x1b[{top_row};{start_col}H\x1b_Ga=T,f=24,i=9004,s=1,v=1,c={box_w},r={mask_rows},z=-1,C=1,q=2;EhQa\x1b\\"
+            );
+        }
+
+        let h_line = "─".repeat(inner_w);
+        let title_pad = pad_to_width(&format!(" {title}"), inner_w);
+        let hint_pad = pad_to_width(&format!(" {hint}"), inner_w);
+
+        let _ = write!(
+            out,
+            "\x1b[{top_row};{start_col}H{C_BAR_BG}{C_BORDER}┌{h_line}┐{C_RESET}"
+        );
+        let r_title = top_row + 1;
+        let _ = write!(
+            out,
+            "\x1b[{r_title};{start_col}H{C_BAR_BG}{C_BORDER}│{C_BADGE_BG}{C_CYAN}{title_pad}{C_BAR_BG}{C_BORDER}│{C_RESET}"
+        );
+        let r_hint = top_row + 2;
+        let _ = write!(
+            out,
+            "\x1b[{r_hint};{start_col}H{C_BAR_BG}{C_BORDER}│{C_TEXT_MUTED}{hint_pad}{C_BORDER}│{C_RESET}"
+        );
+        let r_sep = top_row + 3;
+        let _ = write!(
+            out,
+            "\x1b[{r_sep};{start_col}H{C_BAR_BG}{C_BORDER}├{h_line}┤{C_RESET}"
+        );
+
+        for (i, (content, bg, fg)) in body_lines.iter().enumerate() {
+            let r = top_row + 4 + i;
+            if r >= term_h as usize {
                 break;
             }
-            let (item, is_active) = &items[idx];
-            let is_cursor = idx == cursor_idx;
-            let prefix = if is_cursor { ">" } else { " " };
-            let mark = if *is_active { "*" } else { " " };
-            let bg = if is_cursor { C_BADGE_BG } else { C_BAR_BG };
-            let fg = if *is_active {
-                C_GREEN
-            } else if is_cursor {
-                C_YELLOW
-            } else {
-                C_TEXT_MAIN
-            };
-            let line = format!("{prefix} {mark} {item}");
-            let padded = pad_to_width(&line, box_w.saturating_sub(2));
-            let _ = write!(out, "\x1b[{row_y};{start_col}H{bg}{fg} {padded} {C_RESET}");
+            let _ = write!(
+                out,
+                "\x1b[{r};{start_col}H{C_BAR_BG}{C_BORDER}│{bg}{fg}{content}{C_BAR_BG}{C_BORDER}│{C_RESET}"
+            );
+        }
+
+        let r_bot = (top_row + 4 + body_lines.len()).min(term_h as usize);
+        if footer_info.is_empty() {
+            let _ = write!(
+                out,
+                "\x1b[{r_bot};{start_col}H{C_BAR_BG}{C_BORDER}└{h_line}┘{C_RESET}"
+            );
+        } else {
+            let info_w = str_width(footer_info);
+            let left_dashes = inner_w.saturating_sub(info_w + 1);
+            let left = "─".repeat(left_dashes);
+            let right = if inner_w > info_w { "─" } else { "" };
+            let _ = write!(
+                out,
+                "\x1b[{r_bot};{start_col}H{C_BAR_BG}{C_BORDER}└{left}{C_TEXT_MUTED}{footer_info}{C_BORDER}{right}┘{C_RESET}"
+            );
         }
         out
     }
@@ -1248,5 +1381,19 @@ mod tests {
         state.toggle_bottom_bar();
         let bar = state.render(120, 30).unwrap();
         assert!(bar.contains(C_BUFFERED));
+    }
+
+    #[test]
+    fn test_help_overlay_has_solid_modal_border_and_scroll() {
+        let rows: Vec<(String, String)> = (0..20)
+            .map(|i| (format!("k{i}"), format!("action {i}")))
+            .collect();
+        let s = OsdState::render_help_overlay(100, 16, &rows, 3, true, Lang::ZhCn);
+        assert!(s.contains('┌'));
+        assert!(s.contains('└'));
+        assert!(s.contains(C_BAR_BG));
+        assert!(s.contains("z=-1"));
+        assert!(s.contains("k3"));
+        assert!(!s.contains("k0"));
     }
 }
